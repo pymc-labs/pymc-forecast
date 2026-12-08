@@ -10,6 +10,7 @@ import xarray as xr
 from example_models import make_random_walk_data, random_walk_model
 from scipy import stats
 
+from pymc_forecast._dist import unregistered_random_variables
 from pymc_forecast.data import null_covariates
 from pymc_forecast.forecaster import BaseForecaster
 from pymc_forecast.gaussian import predict_mvn
@@ -456,3 +457,13 @@ def test_model_the_log_score_cannot_handle_is_rejected_before_sampling(model_fn,
     *inputs, truth = _level_inputs()
     with pytest.raises(ValueError, match=rule):
         _predictions(model_fn, *inputs, truth=truth)
+
+
+def test_a_random_variable_read_only_for_its_shape_is_not_outside_the_model():
+    # PyMC 5.28 keeps a mixture component in the logp graph only through its
+    # shape; reading a shape does not draw the variable, so it is not reported.
+    with pm.Model() as model:
+        level = pm.Normal("level")
+    component = pm.Poisson.dist(pt.exp(level), size=3)
+    assert unregistered_random_variables([pt.ones(component.shape) * level], model) == []
+    assert unregistered_random_variables([component + level], model) == [component]
