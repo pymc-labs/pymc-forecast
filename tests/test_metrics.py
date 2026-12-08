@@ -1,6 +1,7 @@
 from functools import partial
 
 import numpy as np
+import pandas as pd
 import pytest
 import xarray as xr
 
@@ -273,3 +274,141 @@ class TestEvaluateForecast:
             pred, truth, metrics={"cov80": partial(eval_coverage, alpha=0.8)}
         )
         assert abs(result["cov80"] - 1.0) < 0.05
+
+
+@pytest.fixture
+def panel():
+    """Labeled draws over 4 forecast dates and 3 series of different spread."""
+    rng = np.random.default_rng(3)
+    time_future = pd.date_range("2024-01-01", periods=4, freq="D")
+    series = ["a", "b", "c"]
+    spread = np.array([1.0, 2.0, 5.0])
+    pred = xr.DataArray(
+        rng.normal(size=(2, 50, 4, 3)) * spread,
+        dims=("chain", "draw", "time_future", "series"),
+        coords={"time_future": time_future, "series": series},
+    )
+    truth = xr.DataArray(
+        rng.normal(size=(4, 3)),
+        dims=("time_future", "series"),
+        coords={"time_future": time_future, "series": series},
+    )
+    return pred, truth
+
+
+BUILT_IN_METRICS = {
+    "mae": eval_mae,
+    "rmse": eval_rmse,
+    "crps": eval_crps,
+    "coverage": eval_coverage,
+    "coverage_50": partial(eval_coverage, alpha=0.5),
+    "pinball": eval_pinball,
+    "interval_score": eval_interval_score,
+    "mase": make_mase(np.array([1.0, 2.0, 4.0, 8.0])),
+}
+
+# The two callers of the check of `by`: every built-in metric shares the one in
+# eval_mae, and evaluate_forecast has its own.
+BY_ENTRY_POINTS = pytest.mark.parametrize(
+    "entry_point", [eval_mae, evaluate_forecast], ids=["eval_mae", "evaluate_forecast"]
+)
+
+
+class TestScoresByDims:
+    @pytest.mark.parametrize("dim", ["time_future", "series"])
+    @pytest.mark.parametrize("metric", BUILT_IN_METRICS.values(), ids=BUILT_IN_METRICS.keys())
+    def test_score_by_dim_equals_metric_on_each_slice(self, panel, metric, dim):
+        pred, truth = panel
+        result = metric(pred, truth, by=dim)
+        assert result.dims == (dim,)
+        assert result.get_index(dim).equals(pred.get_index(dim))
+        for label in pred[dim].values:
+            expected = metric(pred.sel({dim: label}), truth.sel({dim: label}))
+            assert result.sel({dim: label}).item() == pytest.approx(expected)
+
+    @pytest.mark.parametrize("labeled_truth", [True, False], ids=["labeled", "numpy"])
+    def test_several_dims_follow_the_order_given(self, labeled_truth):
+        # Draws 0, 1, 2 shifted by 10 * time_future position + series position:
+        # the median is 1 + 10 * time_future position + series position. The
+        # truth is twice the median, so each MAE equals the median.
+        shift = 10.0 * np.arange(2)[:, None] + np.arange(2)[None, :]
+        pred = xr.DataArray(
+            np.arange(3.0)[:, None, None] + shift,
+            dims=("draw", "time_future", "series"),
+            coords={"time_future": [101, 102], "series": ["a", "b"]},
+        )
+        truth = np.array([[2.0, 4.0], [22.0, 24.0]])
+        if labeled_truth:
+            # Coordinates in reverse order: the truth must be matched by label.
+            truth = xr.DataArray(
+                truth[::-1, ::-1],
+                dims=("time_future", "series"),
+                coords={"time_future": [102, 101], "series": ["b", "a"]},
+            )
+        result = eval_mae(pred, truth, by=["series", "time_future"])
+        assert result.dims == ("series", "time_future")
+        assert list(result["series"].values) == ["a", "b"]
+        assert list(result["time_future"].values) == [101, 102]
+        np.testing.assert_allclose(result.values, [[1.0, 11.0], [2.0, 12.0]])
+
+    def test_mase_by_series_divides_every_series_by_the_pooled_scale(self):
+        # Seasonal-naive absolute differences are 1 for series a and 3 for series
+        # b: the pooled scale is 2, where per-series scales would be 1 and 3.
+        train = xr.DataArray(
+            np.array([[0.0, 0.0], [1.0, 3.0], [2.0, 6.0], [3.0, 9.0]]),
+            dims=("time", "series"),
+            coords={"series": ["a", "b"]},
+        )
+        pred = xr.DataArray(
+            np.zeros((2, 1, 2)),
+            dims=("draw", "time_future", "series"),
+            coords={"series": ["a", "b"]},
+        )
+        truth = xr.DataArray([[2.0, 6.0]], dims=("time_future", "series"))
+        result = make_mase(train)(pred, truth, by="series")
+        np.testing.assert_allclose(result.values, [1.0, 3.0])
+
+    def test_evaluate_forecast_by_gives_one_variable_per_metric_even_without_by(self, panel):
+        # largest_error has no by parameter: evaluate_forecast must slice for it.
+        def largest_error(pred, truth):
+            return float(np.abs(pred - truth).max())
+
+        pred, truth = panel
+        metrics = {**DEFAULT_METRICS, "largest_error": largest_error}
+        result = evaluate_forecast(pred, truth, metrics=metrics, by="series")
+        assert isinstance(result, xr.Dataset)
+        assert list(result.data_vars) == list(metrics)
+        for name, metric in metrics.items():
+            assert result[name].dims == ("series",)
+            for label in ["a", "b", "c"]:
+                expected = metric(pred.sel(series=label), truth.sel(series=label))
+                assert result[name].sel(series=label).item() == pytest.approx(expected)
+
+    @pytest.mark.parametrize(
+        ("by", "offending"),
+        [
+            ("draw", "sample dim 'draw'"),
+            (["series", "region"], "'region'"),
+            ([], r"\[\]"),
+            (["series", "series"], "'series' more than once"),
+        ],
+        ids=["sample_dim", "unknown_dim", "empty", "duplicate"],
+    )
+    @BY_ENTRY_POINTS
+    def test_invalid_by_names_the_value_and_lists_the_value_dims(
+        self, panel, entry_point, by, offending
+    ):
+        pred, truth = panel
+        with pytest.raises(ValueError, match=offending) as error:
+            entry_point(pred, truth, by=by)
+        assert "('time_future', 'series')" in str(error.value)
+
+    @BY_ENTRY_POINTS
+    def test_by_with_unlabeled_prediction_rejected(self, panel, entry_point):
+        pred, truth = panel
+        unlabeled = pred.values.reshape(100, 4, 3)
+        with pytest.raises(ValueError, match="labeled prediction") as error:
+            entry_point(unlabeled, truth.values, by="series")
+        message = str(error.value)
+        assert "'series'" in message
+        assert "no named value dims" in message

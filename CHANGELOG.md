@@ -6,6 +6,44 @@ The dim/coord/group/variable names on prediction outputs (documented in
 [docs/schema.md](docs/schema.md)) are public API: any change to them is a
 breaking change, made only in a minor release and called out here.
 
+## Unreleased
+
+- `backtest` takes a keyword-only `by`, with the same names as
+  `evaluate_forecast`. With `by` each value in a result's `metrics` is a
+  `DataArray` over the `by` dims. Each window applies `transform`, checks `by`
+  against the dims of the prediction it returns, scores on `time_future` with
+  its dates, then renames the scores' `time_future` dim to `step`, with
+  integer coordinates from 1, where step 1 is the first time point after the
+  training data. The name `step` is public API: the new constant `STEP_DIM`
+  holds it, and [docs/schema.md](docs/schema.md) lists it. Scores by step line
+  up across windows whose dates differ, a metric of your own still receives
+  `time_future` with its dates, and kept predictions keep their dates. Nothing
+  is renamed unless `by` names `time_future`. In-sample scores
+  (`eval_train=True`) use `by` without `time_future`, and are floats when
+  nothing remains. `results_to_dataframe` then returns one row per window and
+  per combination of the `by` coordinates, with the `by` dims as columns after
+  `t0`, `t1` and `t2`; a shorter final window has fewer step rows, with no
+  padding by missing values, and an in-sample value repeats on each step row
+  of its window. Without `by` the results and the table are unchanged
+  ([#102](https://github.com/pymc-labs/pymc-forecast/issues/102)).
+- `eval_mae`, `eval_rmse`, `eval_crps`, `eval_coverage`, `eval_pinball`,
+  `eval_interval_score`, the metric `make_mase` returns and
+  `evaluate_forecast` take a keyword-only `by`: a value dim name of a labeled
+  prediction, or a sequence of them. With `by` the prediction and the truth
+  are split at each combination of the `by` coordinates and the metric is
+  called on each slice. A metric then returns a `DataArray` over the `by`
+  dims, in the order given and with the prediction's coordinates, and
+  `evaluate_forecast` returns a `Dataset` with one variable per metric. A
+  metric of your own, `fn(pred, truth) -> float`, works through
+  `evaluate_forecast(by=...)` unchanged. MASE divides the MAE of every slice
+  by the same pooled scale. `by` raises `ValueError` for an unlabeled
+  prediction, an empty sequence, a sample dim (`chain`, `draw`, `sample`), a
+  name that is not a dim of the prediction and a dim named twice; the message names the offending
+  value and lists the prediction's value dims. Without `by` every metric and
+  `evaluate_forecast` return what they returned before, and `crps_empirical`
+  is unchanged
+  ([#102](https://github.com/pymc-labs/pymc-forecast/issues/102)).
+
 ## 0.4.0 (2026-11-19)
 
 - `backtest` takes a `forecast_fn` closure, the functional backtest of

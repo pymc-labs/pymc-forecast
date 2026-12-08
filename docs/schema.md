@@ -1,7 +1,7 @@
 # Prediction output schema
 
-The dimension, coordinate, group, and variable names on prediction outputs
-are **public API**. Downstream code (plotting, metrics, adapters such as
+The dimension, coordinate, group, and variable names on prediction outputs,
+and the dim of backtest scores by step, are **public API**. Downstream code (plotting, metrics, adapters such as
 CausalPy) can rely on the names below; any change to them is a breaking
 change, made only in a minor release and called out in the
 [changelog](https://github.com/pymc-labs/pymc_forecast/blob/main/CHANGELOG.md).
@@ -85,6 +85,16 @@ Every predictive variable carries, in order:
 So a univariate forecast is `(chain, draw, time_future)` and a hierarchical
 one `(chain, draw, time_future, series)`, with real coordinate values on the
 time and series axes.
+
+## Backtest scores by step
+
+When `by` names `"time_future"`, {func}`pymc_forecast.backtest` keeps each
+window's scores on a `"step"` dim ({data}`pymc_forecast.STEP_DIM`) in place of
+`time_future`. A step is the position of a forecast time point counted from the
+end of the training data: the `step` coordinates are the integers from 1, where
+step 1 is the first time point after the training data. Step 3 therefore means
+the same thing in every window, so scores line up across windows whose dates
+differ. The predictions a backtest keeps stay on `time_future` with their dates.
 
 ## Draw coherence across predictive calls
 

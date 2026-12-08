@@ -21,6 +21,7 @@ __all__ = [
     "DRAW_DIM",
     "FUTURE_DIM",
     "SAMPLE_DIMS",
+    "STEP_DIM",
     "TIME_DIM",
     "as_dataarray",
     "as_time_index",
@@ -45,6 +46,10 @@ TIME_DIM = "time"
 
 FUTURE_DIM = "time_future"
 """Dim name of the forecast-horizon time dimension."""
+
+STEP_DIM = "step"
+"""Dim name of backtest scores by step, in place of ``time_future``; step 1 is the
+first time point after the training data."""
 
 
 def _drop_axis_name(index):

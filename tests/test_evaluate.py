@@ -21,6 +21,9 @@ from pymc_forecast.prediction import forecast, predict_in_sample
 
 SEED = 321
 FAST = {"num_steps": 1_500}
+THREE_STEP_WINDOWS = dict(
+    min_train_window=10, test_window=3, stride=3, num_samples=20, random_seed=SEED
+)
 
 
 def window_list(duration, **kwargs):
@@ -263,7 +266,7 @@ def stacked(closure):
 
 
 def last_value_forecast_fn(calls=None, extra_draws=0):
-    """A ``forecast_fn`` that repeats the last value and records its arguments."""
+    """A ``forecast_fn`` that repeats the last value of each series and records its arguments."""
 
     def forecast_fn(
         rng,
@@ -290,12 +293,15 @@ def last_value_forecast_fn(calls=None, extra_draws=0):
             )
         num_train = train_data.sizes["time"]
         horizon = full_covariates.sizes["time"] - num_train
-        draws = float(train_data.isel(time=-1)) + rng.normal(
-            0.0, 0.01, (2, num_samples + extra_draws, horizon)
+        last = train_data.isel(time=-1)
+        draws = last.values + rng.normal(
+            0.0, 0.01, (2, num_samples + extra_draws, horizon, *last.shape)
         )
         future = full_covariates["time"].values[num_train:]
         return xr.DataArray(
-            draws, dims=("chain", "draw", "time_future"), coords={"time_future": future}
+            draws,
+            dims=("chain", "draw", "time_future", *last.dims),
+            coords={"time_future": future, **{dim: last[dim].values for dim in last.dims}},
         )
 
     return forecast_fn
@@ -304,9 +310,11 @@ def last_value_forecast_fn(calls=None, extra_draws=0):
 def last_value_in_sample_fn(
     rng, model_fn, train_data, train_covariates, num_samples, /, *, batch_size=None
 ):
-    draws = train_data.values + rng.normal(0.0, 0.01, (1, num_samples, train_data.sizes["time"]))
+    draws = train_data.values + rng.normal(0.0, 0.01, (1, num_samples, *train_data.shape))
     return xr.DataArray(
-        draws, dims=("chain", "draw", "time"), coords={"time": train_data["time"].values}
+        draws,
+        dims=("chain", "draw", *train_data.dims),
+        coords={dim: train_data[dim].values for dim in train_data.dims},
     )
 
 
@@ -813,6 +821,142 @@ class TestDatasetData:
             random_seed=SEED,
         )
         assert [(r.t0, r.t1, r.t2) for r in results] == [(0, 12, 18)]
+
+
+def dated_trend_data(t_obs=14):
+    """The trend data and covariates on weekly dates, so dates and steps differ."""
+    data, cov = make_trend_data(t_obs=t_obs, horizon=0)
+    weeks = pd.date_range("2025-01-06", periods=t_obs, freq="W-MON")
+    return data.assign_coords(time=weeks), cov.assign_coords(time=weeks)
+
+
+def dated_panel_data(t_obs=14):
+    """Two series on weekly dates: the trend data and the trend data shifted by 5."""
+    data, cov = dated_trend_data(t_obs=t_obs)
+    shift = xr.DataArray([0.0, 5.0], dims="series", coords={"series": ["north", "south"]})
+    return (data + shift).transpose("time", "series"), cov
+
+
+class TestScoresByStepAndSeries:
+    """``backtest(by=...)``: each window's scores by step and by series (#102)."""
+
+    def test_table_has_a_row_per_window_and_step_and_no_padding(self):
+        data, cov = dated_trend_data(t_obs=15)
+        results = backtest(
+            data,
+            cov,
+            None,
+            forecast_fn=last_value_forecast_fn(),
+            in_sample_fn=last_value_in_sample_fn,
+            eval_train=True,
+            keep_predictions=True,
+            by="time_future",
+            **THREE_STEP_WINDOWS,
+        )
+        assert [(result.t0, result.t1, result.t2) for result in results] == [
+            (0, 10, 13),
+            (0, 13, 15),
+        ]
+        assert [result.metrics["mae"].sizes["step"] for result in results] == [3, 2]
+        # The kept prediction keeps its dates, and each step is scored on its own date.
+        first = results[0]
+        np.testing.assert_array_equal(
+            first.prediction["time_future"], data.get_index("time")[10:13]
+        )
+        truth = data.isel(time=slice(10, 13)).rename(time="time_future")
+        assert first.metrics["mae"].dims == ("step",)
+        for i in range(3):
+            expected = eval_mae(first.prediction.isel(time_future=i), truth.isel(time_future=i))
+            assert float(first.metrics["mae"].isel(step=i)) == expected
+        # In-sample draws have no time_future: their scores stay floats.
+        assert all(
+            type(value) is float for result in results for value in result.train_metrics.values()
+        )
+        df = results_to_dataframe(results)
+        assert list(df.columns[:4]) == ["t0", "t1", "t2", "step"]
+        assert list(df["t1"]) == [10, 10, 10, 13, 13]
+        assert list(df["step"]) == [1, 2, 3, 1, 2]
+        # train_walltime is nan with forecast_fn, whose fit is timed in test_walltime.
+        assert not df.drop(columns="train_walltime").isna().any().any()
+        expected_mae = np.concatenate([result.metrics["mae"].values for result in results])
+        np.testing.assert_array_equal(df["mae"], expected_mae)
+        first_train_mae, second_train_mae = (result.train_metrics["mae"] for result in results)
+        assert list(df["train_mae"]) == [first_train_mae] * 3 + [second_train_mae] * 2
+
+    @pytest.mark.parametrize("by", ["series", ["time_future", "series"]])
+    def test_user_metric_sees_dates_and_never_step(self, by):
+        data, cov = dated_panel_data(t_obs=13)
+        seen = []
+
+        def spy(pred, truth):
+            seen.append((pred.dims, pred.coords["time_future"].values, truth.dims))
+            return 0.0
+
+        (result,) = backtest(
+            data,
+            cov,
+            None,
+            forecast_fn=last_value_forecast_fn(),
+            metrics={"spy": spy},
+            by=by,
+            **THREE_STEP_WINDOWS,
+        )
+        dates = data.get_index("time")[10:13]
+        assert seen
+        for pred_dims, pred_dates, truth_dims in seen:
+            assert "step" not in pred_dims and "step" not in truth_dims
+            assert set(np.atleast_1d(pred_dates)) <= set(dates)
+        expected_dims = ("series",) if by == "series" else ("step", "series")
+        assert result.metrics["spy"].dims == expected_dims
+
+    def test_by_is_checked_against_the_transformed_prediction(self):
+        kwargs = dict(
+            forecast_fn=panel_forecast_fn(),
+            transform=mean_revenue,
+            min_train_window=12,
+            test_window=6,
+            stride=12,
+            random_seed=SEED,
+        )
+        (result,) = backtest(make_panel(), None, None, by="age", **kwargs)
+        assert result.metrics["mae"].dims == ("age",)
+        np.testing.assert_array_equal(result.metrics["mae"]["age"], [1, 2, 3])
+        with pytest.raises(ValueError, match=r"'time_future'.*\('age',\)"):
+            backtest(make_panel(), None, None, by="time_future", **kwargs)
+
+    def test_in_sample_scores_by_series_repeat_on_each_step_row(self):
+        data, cov = dated_panel_data(t_obs=15)
+        in_sample_draws = []
+
+        def in_sample_fn(*args, **kwargs):
+            in_sample_draws.append(last_value_in_sample_fn(*args, **kwargs))
+            return in_sample_draws[-1]
+
+        results = backtest(
+            data,
+            cov,
+            None,
+            forecast_fn=last_value_forecast_fn(),
+            in_sample_fn=in_sample_fn,
+            eval_train=True,
+            by=["time_future", "series"],
+            **THREE_STEP_WINDOWS,
+        )
+        for result, draws in zip(results, in_sample_draws, strict=True):
+            train_truth = data.isel(time=slice(result.t0, result.t1))
+            score = result.train_metrics["mae"]
+            assert score.dims == ("series",)
+            for series in ["north", "south"]:
+                expected = eval_mae(draws.sel(series=series), train_truth.sel(series=series))
+                assert float(score.sel(series=series)) == expected
+        df = results_to_dataframe(results)
+        assert list(df.columns[:5]) == ["t0", "t1", "t2", "step", "series"]
+        assert len(df) == (3 + 2) * 2
+        for result in results:
+            rows = df[df["t1"] == result.t1]
+            for series in ["north", "south"]:
+                expected = float(result.train_metrics["crps"].sel(series=series))
+                assert set(rows.loc[rows["series"] == series, "train_crps"]) == {expected}
 
 
 def used_generator(seed):
