@@ -8,6 +8,27 @@ breaking change, made only in a minor release and called out here.
 
 ## Unreleased
 
+- `BacktestResult` gains a `truth` field, kept only when
+  `keep_predictions=True` and `None` otherwise: the truth the window's
+  `prediction` was scored against, after `transform`, on `time_future` with
+  its dates and aligned with `prediction` by coordinates.
+  `pit(result.prediction, result.truth)` therefore gives the probability
+  integral transform (PIT) values of every window, including a shorter final
+  window, with a forecaster class or a `forecast_fn` closure, and the values
+  can be pooled over the windows. `results_to_dataframe` does not include
+  `truth`, as it does not include `prediction`
+  ([#102](https://github.com/pymc-labs/pymc-forecast/issues/102)).
+- `pit(pred, truth, *, random_seed=None)` returns one probability integral
+  transform (PIT) value per element of the truth, computed from the forecast
+  samples: (number of samples below the truth + U × number of samples equal
+  to it) / number of samples, with U drawn uniform on [0, 1] for each
+  element. Ties are always randomised, so a calibrated forecast of counts
+  still gives uniform values. A labeled prediction gives a `DataArray` on its
+  value dims with its coordinates, and a NumPy prediction gives a NumPy
+  array. A missing truth value, or a missing value among an element's
+  samples, gives a missing PIT value. `random_seed` accepts an integer, a
+  NumPy `Generator` or `None`. `pit` takes no `by`
+  ([#102](https://github.com/pymc-labs/pymc-forecast/issues/102)).
 - `backtest` takes a keyword-only `log_score` (default `False`, which
   changes nothing). With `True`, each window passes its truth to the
   forecaster's `forecast` as `truth` and adds `log_score`, the

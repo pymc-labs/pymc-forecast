@@ -17,7 +17,7 @@ from pymc_forecast.evaluate import (
 from pymc_forecast.exceptions import AlignmentError, BacktestWindowError
 from pymc_forecast.fit import draw_posterior, fit_vi
 from pymc_forecast.forecaster import Forecaster
-from pymc_forecast.metrics import eval_log_score, eval_mae, make_mase
+from pymc_forecast.metrics import eval_log_score, eval_mae, make_mase, pit
 from pymc_forecast.prediction import forecast, predict_in_sample
 
 SEED = 321
@@ -1030,7 +1030,7 @@ class TestLogScore:
             expected = mixture_log_density(window_truth.values, last).mean()
             assert list(result.metrics) == ["mae", "rmse", "crps", "coverage", "log_score"]
             assert result.metrics["log_score"] == pytest.approx(expected, rel=1e-12)
-            assert result.forecast_logp is None
+            assert result.forecast_logp is None and result.truth is None
 
     def test_log_score_follows_by_with_time_future_as_step(self):
         data, cov = dated_panel_data(t_obs=13)
@@ -1117,6 +1117,38 @@ class TestLogScore:
             np.testing.assert_array_equal(
                 eval_log_score(logp, by="time_future").values, result.metrics["log_score"].values
             )
+
+
+class TestKeptTruth:
+    """``backtest(keep_predictions=True)`` keeps each window's truth for PIT values (#102)."""
+
+    def test_kept_truth_is_the_scored_truth_aligned_with_the_prediction(self):
+        data, cov = dated_panel_data(t_obs=15)
+
+        def south_doubled(pred, truth):
+            return 2.0 * pred.sel(series="south"), 2.0 * truth.sel(series="south")
+
+        results = backtest(
+            data,
+            cov,
+            None,
+            forecast_fn=last_value_forecast_fn(),
+            transform=south_doubled,
+            keep_predictions=True,
+            by="time_future",
+            **THREE_STEP_WINDOWS,
+        )
+        assert [(result.t1, result.t2) for result in results] == [(10, 13), (13, 15)]
+        for result in results:
+            window_truth = data.isel(time=slice(result.t1, result.t2)).rename(time="time_future")
+            # The kept truth is the transformed truth on its dates; the scores move to step.
+            xr.testing.assert_identical(result.truth, 2.0 * window_truth.sel(series="south"))
+            assert result.metrics["mae"].dims == ("step",)
+        # pit raises unless the kept truth has the prediction's dims, sizes and dates.
+        pooled = xr.concat(
+            [pit(result.prediction, result.truth) for result in results], dim="time_future"
+        )
+        np.testing.assert_array_equal(pooled["time_future"], data.get_index("time")[10:15])
 
 
 def used_generator(seed):

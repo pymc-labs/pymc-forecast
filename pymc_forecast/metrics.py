@@ -3,7 +3,9 @@
 Each ``eval_*`` metric takes forecast samples and ground truth and reduces them
 to a single float, except :func:`eval_log_score`, which reduces the log density
 of the truth under each sample; :func:`crps_empirical` returns
-elementwise scores and :func:`make_mase` builds a metric from training data.
+elementwise scores, :func:`pit` returns elementwise probability integral
+transform (PIT) values for checking calibration, and :func:`make_mase` builds
+a metric from training data.
 
 Inputs may be labeled (``xarray.DataArray``) or raw numpy:
 
@@ -51,6 +53,7 @@ __all__ = [
     "eval_rmse",
     "evaluate_forecast",
     "make_mase",
+    "pit",
 ]
 
 _SAMPLE_DIMS = (*SAMPLE_DIMS, "sample")
@@ -300,6 +303,71 @@ def crps_empirical(pred, truth) -> np.ndarray:
     weight = (lower * upper).reshape((num_samples - 1,) + (1,) * (diff.ndim - 1))
     absolute_error = np.abs(pred - truth).mean(axis=0)
     return absolute_error - (diff * weight).sum(axis=0) / float(num_samples) ** 2
+
+
+def pit(pred, truth, *, random_seed=None) -> np.ndarray | xr.DataArray:
+    r"""Probability integral transform (PIT) value of each truth element.
+
+    For each element of the truth, with :math:`n` forecast samples,
+
+    .. math::
+
+        \mathrm{PIT} = \frac{\#\{\text{samples} < y\} + U\,\#\{\text{samples} = y\}}{n},
+
+    where :math:`y` is the truth and :math:`U` is drawn uniform on [0, 1] for
+    each element. Ties between the truth and the samples are always randomised,
+    so a calibrated forecast of counts still gives uniform values. Only the
+    samples are used, so the forecast can come from any model or fitting method.
+
+    For a calibrated forecast the values are uniform on [0, 1]. In a histogram
+    of the values, more mass in the outer bins than in the inner ones means
+    the forecast is too narrow, more mass in the inner bins means it is too
+    wide, and more mass near 0 (near 1) means the samples tend to lie above
+    (below) the truth.
+
+    Parameters
+    ----------
+    pred : xarray.DataArray or array_like
+        Forecast samples: a DataArray with sample dims named ``chain``, ``draw``
+        or ``sample``, or an array with the sample axis first. An element
+        whose samples include a missing (NaN) value gets a missing PIT value.
+    truth : xarray.DataArray or array_like
+        Ground-truth values with the prediction's shape without the sample
+        axis. When ``pred`` is labeled, labeled truth is aligned by dim name
+        and coordinates; otherwise it is used positionally. A missing (NaN)
+        truth gives a missing PIT value.
+    random_seed : int, numpy.random.Generator or None, optional
+        Seed for the uniform tie-breaks, passed to
+        ``numpy.random.default_rng``. The same integer, or a Generator in the
+        same state, gives the same values; ``None`` draws fresh entropy.
+
+    Returns
+    -------
+    numpy.ndarray or xarray.DataArray
+        One PIT value in [0, 1] per truth element. A labeled ``pred`` gives a
+        DataArray on its value dims, in its dim order and with its
+        coordinates; a NumPy ``pred`` gives a float64 array of the truth's
+        shape.
+
+    Raises
+    ------
+    ValueError
+        If ``pred`` has no samples, a labeled ``pred`` has no sample dim, or
+        ``pred`` and ``truth`` disagree on dims, sizes, coordinates or shape.
+    """
+    samples, truth_np = _as_sample_first(pred, truth)
+    below = (samples < truth_np).sum(axis=0)
+    equal = (samples == truth_np).sum(axis=0)
+    tie_break = np.random.default_rng(random_seed).uniform(size=truth_np.shape)
+    values = (below + tie_break * equal) / samples.shape[0]
+    # NaN compares False with everything, so a missing truth would read as 0
+    # and a missing sample would count in n but never as below or equal.
+    missing = np.isnan(truth_np) | np.isnan(samples).any(axis=0)
+    values = np.where(missing, np.nan, values)
+    if not isinstance(pred, xr.DataArray):
+        return values
+    value_dims = _value_dims(pred)
+    return xr.DataArray(values, dims=value_dims, coords=_coords_on_dims(pred, value_dims))
 
 
 @_with_by

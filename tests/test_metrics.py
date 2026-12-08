@@ -4,6 +4,7 @@ import numpy as np
 import pandas as pd
 import pytest
 import xarray as xr
+from scipy import stats
 
 from pymc_forecast.metrics import (
     DEFAULT_METRICS,
@@ -17,6 +18,7 @@ from pymc_forecast.metrics import (
     eval_rmse,
     evaluate_forecast,
     make_mase,
+    pit,
 )
 
 RNG = np.random.default_rng(7)
@@ -486,3 +488,66 @@ class TestLogScore:
         forecast_logp = xr.DataArray(np.zeros((4, 3)), dims=("time_future", "series"))
         with pytest.raises(ValueError, match="sample"):
             eval_log_score(forecast_logp)
+
+
+class TestPit:
+    def test_numpy_input_gives_the_fraction_of_samples_below_the_truth(self):
+        # Samples 0, 1, 2, 3 at every element; no truth equals a sample, so no tie is randomised.
+        pred = np.broadcast_to(np.arange(4.0)[:, None], (4, 5)).copy()
+        pred[0, 4] = np.nan
+        result = pit(pred, np.array([-1.0, 1.5, np.nan, 10.0, 1.5]))
+        assert isinstance(result, np.ndarray)
+        # A missing truth (third element) or a missing sample (fifth) gives a missing value.
+        np.testing.assert_array_equal(result, [0.0, 0.5, np.nan, 1.0, np.nan])
+
+    def test_samples_and_truth_from_the_same_poisson_give_uniform_values(self):
+        # Most truths equal some samples; only randomised ties make the values uniform.
+        rng = np.random.default_rng(11)
+        pred = rng.poisson(3.0, size=(500, 2000))
+        truth = rng.poisson(3.0, size=2000)
+        values = pit(pred, truth, random_seed=12)
+        assert stats.kstest(values, "uniform").pvalue > 0.01
+
+    def test_a_tie_is_randomised_per_element_and_reproducible_with_a_seed(self):
+        # Per element, one of four samples is below the truth of 1 and two equal it.
+        pred, truth = np.tile(np.array([[0.0], [1.0], [1.0], [2.0]]), (1, 200)), np.ones(200)
+        values = pit(pred, truth, random_seed=5)
+        assert ((values >= 0.25) & (values <= 0.75)).all()
+        assert np.unique(values).size == 200
+        np.testing.assert_array_equal(
+            values, pit(pred, truth, random_seed=np.random.default_rng(5))
+        )
+        assert not np.array_equal(values, pit(pred, truth, random_seed=6))
+
+    @pytest.mark.parametrize("stack", [False, True], ids=["chain-draw", "sample"])
+    def test_labeled_input_gives_a_dataarray_on_the_value_dims_with_their_coordinates(self, stack):
+        # Samples 0, 1, 2, 3 at every element, so a truth of -1, 0.5, 1.5, 2.5 or 10
+        # gives 0, 0.25, 0.5, 0.75 or 1.
+        dates = pd.date_range("2026-01-01", periods=3, freq="D")
+        pred = xr.DataArray(
+            np.broadcast_to(np.arange(4.0)[None, :, None, None], (1, 4, 3, 2)),
+            dims=("chain", "draw", "time_future", "series"),
+            coords={"chain": [0], "draw": np.arange(4), "time_future": dates, "series": ["a", "b"]},
+        )
+        if stack:
+            pred = pred.stack(sample=("chain", "draw"))
+        # The truth has its dims transposed and its series reversed.
+        truth = xr.DataArray(
+            [[2.5, 10.0, 0.5], [-1.0, 0.5, 1.5]],
+            dims=("series", "time_future"),
+            coords={"series": ["b", "a"], "time_future": dates},
+        )
+        expected = xr.DataArray(
+            [[0.0, 0.75], [0.25, 1.0], [0.5, 0.25]],
+            dims=("time_future", "series"),
+            coords={"time_future": dates, "series": ["a", "b"]},
+        )
+        xr.testing.assert_identical(pit(pred, truth), expected)
+
+    def test_a_forecast_that_is_too_narrow_puts_more_mass_in_the_outer_bins(self):
+        # The samples have half the standard deviation of the truth.
+        rng = np.random.default_rng(15)
+        pred = rng.normal(0.0, 0.5, size=(500, 2000))
+        truth = rng.normal(0.0, 1.0, size=2000)
+        counts, _ = np.histogram(pit(pred, truth, random_seed=16), bins=10, range=(0.0, 1.0))
+        assert counts[[0, -1]].sum() > counts[[4, 5]].sum()
