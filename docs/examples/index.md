@@ -32,6 +32,9 @@ Executed end-to-end and re-run in CI with reduced sampling settings.
   and the same model trained as if the cap were an exact sale is the baseline.
 - [Comparing inference methods](inference_methods_comparison.ipynb) — the same ARMA
   model fit with NUTS, ADVI, full-rank ADVI and Pathfinder; diagnostics, timing and scores.
+- [What each forecast score is for](forecast_scores.ipynb) — MAE, RMSE, CRPS, coverage,
+  the interval score, the pinball loss, MASE, the log score and PIT values, each on the
+  case it is designed for, then scores by step in a backtest.
 - [M5 forecasting](m5_forecasting.ipynb) — top-down, bottom-up, and middle-out
   reconciliation of a Walmart hierarchy: official-weight check on the full panel, then
   the three starter-kit models fit, inspected, backtested with `backtest`, and scored with
@@ -47,6 +50,7 @@ var
 intermittent_demand
 censored_demand
 inference_methods_comparison
+forecast_scores
 hierarchical_forecasting
 victoria_electricity
 exponential_smoothing_state_space
