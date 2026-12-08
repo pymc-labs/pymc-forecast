@@ -21,6 +21,7 @@ HORIZON = 4
 def test_public_name_constants():
     assert pymc_forecast.TIME_DIM == "time"
     assert pymc_forecast.FUTURE_DIM == "time_future"
+    assert pymc_forecast.STEP_DIM == "step"
     assert pymc_forecast.OBS_VAR == "obs"
     assert pymc_forecast.FORECAST_VAR == "forecast"
     assert pymc_forecast.EXPECTED_OBSERVATION_VAR == "expected_observation"

@@ -14,11 +14,24 @@ Inputs may be labeled (``xarray.DataArray``) or raw numpy:
   exactly; implicit broadcasting is rejected.
 - **numpy predictions** follow the classical convention: sample axis first.
 
+Scores by named dims: every ``eval_*`` metric, the metric :func:`make_mase`
+returns and :func:`evaluate_forecast` take ``by``, a value dim name of a
+labeled prediction or a sequence of them, such as ``by="time_future"`` or
+``by=["series", "time_future"]``. The prediction and the truth are then split
+at each combination of the ``by`` coordinates and the metric is called on each
+slice, so each score equals the metric on that slice. A metric returns a
+``DataArray`` over the ``by`` dims, in the order given and with the
+prediction's coordinates; :func:`evaluate_forecast` returns a ``Dataset`` with
+one variable per metric, and a user's own ``(pred, truth) -> float`` metric
+works there unchanged.
+
 Ported from numpyro_forecast (itself porting ``pyro.ops.stats.crps_empirical``)
 with the JAX kernels replaced by NumPy.
 """
 
-from collections.abc import Callable, Mapping
+import inspect
+from collections.abc import Callable, Mapping, Sequence
+from functools import partial, wraps
 
 import numpy as np
 import xarray as xr
@@ -46,20 +59,39 @@ Metric = Callable[..., float]
 labeled sample dims (DataArray)."""
 
 
+def _value_dims(pred: xr.DataArray) -> tuple[str, ...]:
+    """The value dims of a labeled prediction: its dims that are not sample dims, in order."""
+    return tuple(dim for dim in pred.dims if dim not in _SAMPLE_DIMS)
+
+
+def _coords_on_dims(array: xr.DataArray, dims: Sequence[str]) -> dict[str, xr.DataArray]:
+    """The coordinates of ``array`` that lie on ``dims``: each has dims, and all are in ``dims``."""
+    return {
+        name: coord
+        for name, coord in array.coords.items()
+        if coord.dims and set(coord.dims) <= set(dims)
+    }
+
+
+def _dim_names(by: str | Sequence[str]) -> tuple[str, ...]:
+    """``by`` as a tuple of dim names; a single name becomes a tuple of one."""
+    return (by,) if isinstance(by, str) else tuple(by)
+
+
 def _as_sample_first(pred, truth) -> tuple[np.ndarray, np.ndarray]:
     """Normalize (pred, truth) to numpy with a flattened sample axis first."""
     if isinstance(pred, xr.DataArray):
-        sample_dims = [d for d in pred.dims if d in _SAMPLE_DIMS]
+        sample_dims = [dim for dim in pred.dims if dim in _SAMPLE_DIMS]
         if not sample_dims:
             msg = (
                 "labeled predictions need a sample dimension (one of "
                 f"{_SAMPLE_DIMS}); got dims {pred.dims}"
             )
             raise ValueError(msg)
-        value_dims = [d for d in pred.dims if d not in _SAMPLE_DIMS]
+        value_dims = _value_dims(pred)
         pred = pred.transpose(*sample_dims, *value_dims)
         if isinstance(truth, xr.DataArray):
-            missing = [d for d in value_dims if d not in truth.dims]
+            missing = [dim for dim in value_dims if dim not in truth.dims]
             if missing:
                 msg = f"truth is missing prediction dims {missing}"
                 raise ValueError(msg)
@@ -91,6 +123,107 @@ def _as_sample_first(pred, truth) -> tuple[np.ndarray, np.ndarray]:
         msg = "predictions must contain at least one sample"
         raise ValueError(msg)
     return pred_np, truth_np
+
+
+def _check_by(pred, by: str | Sequence[str]) -> tuple[str, ...]:
+    """Return ``by`` as a tuple of the prediction's value dims, or raise ``ValueError``."""
+    if not isinstance(pred, xr.DataArray):
+        msg = (
+            f"by={by!r} needs a labeled prediction (xarray.DataArray); the prediction "
+            f"is a {type(pred).__name__} and has no named value dims"
+        )
+        raise ValueError(msg)
+    value_dims = _value_dims(pred)
+    names = _dim_names(by)
+    if not names:
+        msg = (
+            f"by={by!r} is empty; pass None or one or more of the prediction's "
+            f"value dims {value_dims}"
+        )
+        raise ValueError(msg)
+    for name in names:
+        if names.count(name) > 1:
+            msg = (
+                f"by names {name!r} more than once; name each of the prediction's "
+                f"value dims {value_dims} at most once"
+            )
+            raise ValueError(msg)
+        if name in _SAMPLE_DIMS:
+            msg = (
+                f"by names the sample dim {name!r}; scores reduce over the samples, so by "
+                f"can only name the prediction's value dims {value_dims}"
+            )
+            raise ValueError(msg)
+        if name not in value_dims:
+            msg = (
+                f"by names {name!r}, which is not a dim of the prediction; the "
+                f"prediction's value dims are {value_dims}"
+            )
+            raise ValueError(msg)
+    return names
+
+
+def _score_by(metric: Metric, pred: xr.DataArray, truth, by: tuple[str, ...]) -> xr.DataArray:
+    """Score ``(pred, truth)`` with a scalar ``metric`` at each combination of ``by``.
+
+    ``by`` is the tuple of value dims that :func:`_check_by` returns. The
+    prediction and the truth are split at every combination of ``by``
+    coordinates and ``metric`` is called on each slice, so each score equals
+    the metric on that slice and any ``(pred, truth) -> float`` metric works.
+    The result has the ``by`` dims in the order given and the prediction's
+    coordinates on them.
+    """
+    value_dims = _value_dims(pred)
+    # Align the truth to the prediction once; its slices then match by position.
+    _, truth_np = _as_sample_first(pred, truth)
+    if isinstance(truth, xr.DataArray):
+        aligned_truth = xr.DataArray(
+            truth_np, dims=value_dims, coords=_coords_on_dims(pred, value_dims)
+        )
+
+        def truth_slice(position):
+            return aligned_truth.isel(position)
+
+    else:
+
+        def truth_slice(position):
+            return truth_np[tuple(position.get(dim, slice(None)) for dim in value_dims)]
+
+    shape = tuple(pred.sizes[dim] for dim in by)
+    scores = np.empty(shape, dtype=np.float64)
+    # shortcut: one Python metric call per slice (~0.2 ms each), so by over ~100k slices
+    # takes minutes per window; vectorise the built-in metrics when a wide panel needs it.
+    for index in np.ndindex(shape):
+        position = dict(zip(by, index, strict=True))
+        scores[index] = float(metric(pred.isel(position), truth_slice(position)))
+    return xr.DataArray(scores, dims=by, coords=_coords_on_dims(pred, by))
+
+
+def _with_by(metric: Callable[..., float]) -> Metric:
+    """Give a scalar metric ``metric(pred, truth, **params) -> float`` the keyword-only ``by``.
+
+    With ``by=None`` the returned metric returns ``metric``'s float. Otherwise
+    it checks ``by`` once and returns the score of each slice from
+    :func:`_score_by`. Its signature is the signature of ``metric`` with
+    ``by`` added last, so the rendered documentation shows ``by`` as
+    keyword-only.
+    """
+
+    @wraps(metric)
+    def metric_with_by(pred, truth, *, by=None, **params):
+        if by is None:
+            return metric(pred, truth, **params)
+        return _score_by(partial(metric, **params), pred, truth, _check_by(pred, by))
+
+    signature = inspect.signature(metric)
+    by_parameter = inspect.Parameter(
+        "by", inspect.Parameter.KEYWORD_ONLY, default=None, annotation=str | Sequence[str] | None
+    )
+    metric_with_by.__signature__ = signature.replace(
+        parameters=[*signature.parameters.values(), by_parameter],
+        return_annotation=float | xr.DataArray,
+    )
+    return metric_with_by
 
 
 def crps_empirical(pred, truth) -> np.ndarray:
@@ -145,6 +278,7 @@ def crps_empirical(pred, truth) -> np.ndarray:
     return absolute_error - (diff * weight).sum(axis=0) / float(num_samples) ** 2
 
 
+@_with_by
 def eval_mae(pred, truth) -> float:
     """Mean absolute error of the forecast sample median.
 
@@ -157,22 +291,33 @@ def eval_mae(pred, truth) -> float:
         Ground-truth values with the prediction's shape without the sample
         axis. When ``pred`` is labeled, labeled truth is aligned by dim name
         and coordinates; otherwise it is used positionally.
+    by : str or sequence of str, optional
+        Value dims of a labeled ``pred`` to keep. ``None`` (the default)
+        scores the whole forecast. Otherwise ``pred`` and ``truth`` are split
+        at each combination of the ``by`` coordinates and each slice is
+        scored on its own.
 
     Returns
     -------
-    float
-        The absolute error averaged over every value element.
+    float or xarray.DataArray
+        The absolute error averaged over every value element. With ``by``, a
+        DataArray over the ``by`` dims, in the order given and with the
+        prediction's coordinates, holding the score of each slice.
 
     Raises
     ------
     ValueError
         If ``pred`` has no samples, a labeled ``pred`` has no sample dim, or
-        ``pred`` and ``truth`` disagree on dims, sizes, coordinates or shape.
+        ``pred`` and ``truth`` disagree on dims, sizes, coordinates or shape;
+        or if ``by`` is set with an unlabeled ``pred``, is empty, or names a
+        sample dim (``chain``, ``draw``, ``sample``) or a name that is not a
+        dim of ``pred``, or names a dim twice.
     """
     pred, truth = _as_sample_first(pred, truth)
     return float(np.abs(np.median(pred, axis=0) - truth).mean())
 
 
+@_with_by
 def eval_rmse(pred, truth) -> float:
     """Root mean squared error of the forecast sample mean.
 
@@ -185,22 +330,33 @@ def eval_rmse(pred, truth) -> float:
         Ground-truth values with the prediction's shape without the sample
         axis. When ``pred`` is labeled, labeled truth is aligned by dim name
         and coordinates; otherwise it is used positionally.
+    by : str or sequence of str, optional
+        Value dims of a labeled ``pred`` to keep. ``None`` (the default)
+        scores the whole forecast. Otherwise ``pred`` and ``truth`` are split
+        at each combination of the ``by`` coordinates and each slice is
+        scored on its own.
 
     Returns
     -------
-    float
-        The root of the squared error averaged over every value element.
+    float or xarray.DataArray
+        The root of the squared error averaged over every value element. With
+        ``by``, a DataArray over the ``by`` dims, in the order given and with
+        the prediction's coordinates, holding the score of each slice.
 
     Raises
     ------
     ValueError
         If ``pred`` has no samples, a labeled ``pred`` has no sample dim, or
-        ``pred`` and ``truth`` disagree on dims, sizes, coordinates or shape.
+        ``pred`` and ``truth`` disagree on dims, sizes, coordinates or shape;
+        or if ``by`` is set with an unlabeled ``pred``, is empty, or names a
+        sample dim (``chain``, ``draw``, ``sample``) or a name that is not a
+        dim of ``pred``, or names a dim twice.
     """
     pred, truth = _as_sample_first(pred, truth)
     return float(np.sqrt(np.square(pred.mean(axis=0) - truth).mean()))
 
 
+@_with_by
 def eval_crps(pred, truth) -> float:
     """Mean empirical CRPS over all data elements (see :func:`crps_empirical`).
 
@@ -214,22 +370,32 @@ def eval_crps(pred, truth) -> float:
         Ground-truth values with the prediction's shape without the sample
         axis. When ``pred`` is labeled, labeled truth is aligned by dim name
         and coordinates; otherwise it is used positionally.
+    by : str or sequence of str, optional
+        Value dims of a labeled ``pred`` to keep. ``None`` (the default)
+        scores the whole forecast. Otherwise ``pred`` and ``truth`` are split
+        at each combination of the ``by`` coordinates and each slice is
+        scored on its own.
 
     Returns
     -------
-    float
-        The elementwise CRPS averaged over every value element.
+    float or xarray.DataArray
+        The elementwise CRPS averaged over every value element. With ``by``,
+        a DataArray over the ``by`` dims, in the order given and with the
+        prediction's coordinates, holding the score of each slice.
 
     Raises
     ------
     ValueError
         If there are fewer than 2 samples, a labeled ``pred`` has no sample
         dim, or ``pred`` and ``truth`` disagree on dims, sizes, coordinates or
-        shape.
+        shape; or if ``by`` is set with an unlabeled ``pred``, is empty, or
+        names a sample dim (``chain``, ``draw``, ``sample``) or a name that is
+        not a dim of ``pred``, or names a dim twice.
     """
     return float(crps_empirical(pred, truth).mean())
 
 
+@_with_by
 def eval_coverage(pred, truth, *, alpha: float = 0.9) -> float:
     """Empirical coverage of the central ``alpha`` prediction interval.
 
@@ -249,18 +415,28 @@ def eval_coverage(pred, truth, *, alpha: float = 0.9) -> float:
         Nominal interval probability, in the open interval (0, 1). The bounds
         are the ``(1 - alpha) / 2`` and ``1 - (1 - alpha) / 2`` sample
         quantiles and are inclusive.
+    by : str or sequence of str, optional
+        Value dims of a labeled ``pred`` to keep. ``None`` (the default)
+        scores the whole forecast. Otherwise ``pred`` and ``truth`` are split
+        at each combination of the ``by`` coordinates and each slice is
+        scored on its own.
 
     Returns
     -------
-    float
-        Fraction of value elements whose truth lies inside the interval.
+    float or xarray.DataArray
+        Fraction of value elements whose truth lies inside the interval. With
+        ``by``, a DataArray over the ``by`` dims, in the order given and with
+        the prediction's coordinates, holding the coverage of each slice.
 
     Raises
     ------
     ValueError
         If ``alpha`` is not in (0, 1), ``pred`` has no samples, a labeled
         ``pred`` has no sample dim, or ``pred`` and ``truth`` disagree on dims,
-        sizes, coordinates or shape.
+        sizes, coordinates or shape; or if ``by`` is set with an unlabeled
+        ``pred``, is empty, or names a sample dim (``chain``, ``draw``,
+        ``sample``) or a name that is not a dim of ``pred``, or
+        names a dim twice.
     """
     if not 0.0 < alpha < 1.0:
         msg = f"alpha must be in (0, 1), got {alpha}"
@@ -272,6 +448,7 @@ def eval_coverage(pred, truth, *, alpha: float = 0.9) -> float:
     return float(((truth >= lo) & (truth <= hi)).mean())
 
 
+@_with_by
 def eval_pinball(pred, truth, *, quantile: float = 0.5) -> float:
     """Mean pinball (quantile) loss of the forecast ``quantile``.
 
@@ -289,18 +466,28 @@ def eval_pinball(pred, truth, *, quantile: float = 0.5) -> float:
     quantile : float, default 0.5
         Quantile level, in the open interval (0, 1); the point estimate is the
         corresponding sample quantile.
+    by : str or sequence of str, optional
+        Value dims of a labeled ``pred`` to keep. ``None`` (the default)
+        scores the whole forecast. Otherwise ``pred`` and ``truth`` are split
+        at each combination of the ``by`` coordinates and each slice is
+        scored on its own.
 
     Returns
     -------
-    float
-        The pinball loss averaged over every value element.
+    float or xarray.DataArray
+        The pinball loss averaged over every value element. With ``by``, a
+        DataArray over the ``by`` dims, in the order given and with the
+        prediction's coordinates, holding the score of each slice.
 
     Raises
     ------
     ValueError
         If ``quantile`` is not in (0, 1), ``pred`` has no samples, a labeled
         ``pred`` has no sample dim, or ``pred`` and ``truth`` disagree on dims,
-        sizes, coordinates or shape.
+        sizes, coordinates or shape; or if ``by`` is set with an unlabeled
+        ``pred``, is empty, or names a sample dim (``chain``, ``draw``,
+        ``sample``) or a name that is not a dim of ``pred``, or
+        names a dim twice.
     """
     if not 0.0 < quantile < 1.0:
         msg = f"quantile must be in (0, 1), got {quantile}"
@@ -311,6 +498,7 @@ def eval_pinball(pred, truth, *, quantile: float = 0.5) -> float:
     return float(np.maximum(quantile * diff, (quantile - 1.0) * diff).mean())
 
 
+@_with_by
 def eval_interval_score(pred, truth, *, alpha: float = 0.9) -> float:
     """Mean Winkler interval score of the central ``alpha`` interval.
 
@@ -329,18 +517,28 @@ def eval_interval_score(pred, truth, *, alpha: float = 0.9) -> float:
         Nominal interval probability, in the open interval (0, 1). The bounds
         are the ``(1 - alpha) / 2`` and ``1 - (1 - alpha) / 2`` sample
         quantiles.
+    by : str or sequence of str, optional
+        Value dims of a labeled ``pred`` to keep. ``None`` (the default)
+        scores the whole forecast. Otherwise ``pred`` and ``truth`` are split
+        at each combination of the ``by`` coordinates and each slice is
+        scored on its own.
 
     Returns
     -------
-    float
-        The interval score averaged over every value element.
+    float or xarray.DataArray
+        The interval score averaged over every value element. With ``by``, a
+        DataArray over the ``by`` dims, in the order given and with the
+        prediction's coordinates, holding the score of each slice.
 
     Raises
     ------
     ValueError
         If ``alpha`` is not in (0, 1), ``pred`` has no samples, a labeled
         ``pred`` has no sample dim, or ``pred`` and ``truth`` disagree on dims,
-        sizes, coordinates or shape.
+        sizes, coordinates or shape; or if ``by`` is set with an unlabeled
+        ``pred``, is empty, or names a sample dim (``chain``, ``draw``,
+        ``sample``) or a name that is not a dim of ``pred``, or
+        names a dim twice.
     """
     if not 0.0 < alpha < 1.0:
         msg = f"alpha must be in (0, 1), got {alpha}"
@@ -375,10 +573,12 @@ def make_mase(train_data, *, seasonality: int = 1) -> Metric:
     Returns
     -------
     callable
-        A metric ``mase(pred, truth) -> float`` equal to
+        A metric ``mase(pred, truth, *, by=None) -> float`` equal to
         :func:`eval_mae` divided by the training scale; it accepts the same
-        ``pred``/``truth`` inputs and raises the same errors as
-        :func:`eval_mae`. The scale is exposed as ``mase.scale``.
+        ``pred``/``truth``/``by`` inputs and raises the same errors as
+        :func:`eval_mae`. With ``by`` it returns a DataArray of the score of
+        each slice: the MAE of each slice divided by the same pooled scale. The scale
+        is exposed as ``mase.scale``.
 
     Raises
     ------
@@ -418,6 +618,7 @@ def make_mase(train_data, *, seasonality: int = 1) -> Metric:
         )
         raise ValueError(msg)
 
+    @_with_by
     def mase(pred, truth) -> float:
         return eval_mae(pred, truth) / scale
 
@@ -434,7 +635,13 @@ DEFAULT_METRICS: dict[str, Metric] = {
 """Default metrics used by :func:`evaluate_forecast` and ``backtest``."""
 
 
-def evaluate_forecast(pred, truth, *, metrics: Mapping[str, Metric] | None = None) -> dict:
+def evaluate_forecast(
+    pred,
+    truth,
+    *,
+    metrics: Mapping[str, Metric] | None = None,
+    by: str | Sequence[str] | None = None,
+) -> dict | xr.Dataset:
     """Apply several metrics to the same forecast samples and ground truth.
 
     Parameters
@@ -448,18 +655,32 @@ def evaluate_forecast(pred, truth, *, metrics: Mapping[str, Metric] | None = Non
         Mapping of name to metric ``fn(pred, truth)``; ``None`` uses
         :data:`DEFAULT_METRICS`. Bind metric parameters with
         ``functools.partial``.
+    by : str or sequence of str, optional
+        Value dims of a labeled ``pred`` to keep. ``None`` (the default)
+        scores the whole forecast. Otherwise ``pred`` and ``truth`` are split
+        at each combination of the ``by`` coordinates and every metric is
+        called on each slice as ``fn(pred_slice, truth_slice)``, so a metric
+        needs no ``by`` parameter of its own.
 
     Returns
     -------
-    dict
-        Maps each metric name (``str``) to its value (``float``, cast with
-        ``float``), in the
-        mapping's iteration order.
+    dict or xarray.Dataset
+        Without ``by``, a dict that maps each metric name (``str``) to its
+        value (``float``, cast with ``float``), in the mapping's iteration
+        order. With ``by``, a Dataset with one variable per metric, in the
+        same order, each over the ``by`` dims in the order given and with the
+        prediction's coordinates.
 
     Raises
     ------
     ValueError
-        If a metric rejects the inputs (see the individual metrics).
+        If a metric rejects the inputs (see the individual metrics), or if
+        ``by`` is set with an unlabeled ``pred``, is empty, or names a sample
+        dim (``chain``, ``draw``, ``sample``) or a name that is not a dim of
+        ``pred``, or names a dim twice.
     """
     metrics = DEFAULT_METRICS if metrics is None else metrics
+    if by is not None:
+        by = _check_by(pred, by)
+        return xr.Dataset({name: _score_by(fn, pred, truth, by) for name, fn in metrics.items()})
     return {name: float(fn(pred, truth)) for name, fn in metrics.items()}
