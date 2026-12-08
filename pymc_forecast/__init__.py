@@ -60,6 +60,7 @@ from pymc_forecast.metrics import (
     eval_rmse,
     evaluate_forecast,
     make_mase,
+    pit,
 )
 from pymc_forecast.model import (
     EXPECTED_OBSERVATION_FORECAST_VAR,
@@ -148,6 +149,7 @@ __all__ = [
     "markov_series",
     "null_covariates",
     "periodic_repeat",
+    "pit",
     "predict",
     "predict_in_sample",
     "predict_mvn",

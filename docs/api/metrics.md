@@ -46,6 +46,28 @@ value in `forecast_logp` gives a missing score. The warnings in the
 `eval_log_score` docstring below say when the score is noisy or not
 comparable: few samples, latents on the forecast horizon, and hurdle models.
 
+`pit(pred, truth, *, random_seed=None)` returns the probability integral
+transform (PIT) value of each truth element: the number of samples below the
+truth plus U times the number of samples equal to it, divided by the number of
+samples, with U drawn uniform on [0, 1] for each element. Ties are always
+randomised, so a calibrated forecast of counts still gives uniform values.
+`pit` uses only the samples, so it works however the forecast was produced.
+
+```python
+pit_values = pit(pred, truth, random_seed=0)  # DataArray on the value dims of pred
+```
+
+For a calibrated forecast the values are uniform on [0, 1]; a histogram with
+more mass in the outer bins than in the inner ones means the forecast is too
+narrow. A labeled prediction gives a `DataArray` on its value dims with its
+coordinates, and a NumPy prediction, sample axis first, gives a NumPy array.
+A missing truth value, or a missing value among an element's samples, gives a
+missing PIT value. `pit` takes no `by`.
+`random_seed` is an integer, a NumPy `Generator` or `None`; the same seed
+gives the same values. A backtest run with `keep_predictions=True` keeps each
+window's `prediction` and `truth`, so `pit` can be computed for every window
+and the values pooled (see `pymc_forecast.evaluate`).
+
 ```{eval-rst}
 .. automodule:: pymc_forecast.metrics
    :members:

@@ -58,6 +58,25 @@ forecaster class whose `forecast` has no `truth` parameter, such as
 `StatespaceForecaster`, or with `metrics` that already name a metric
 `log_score`. The caveats in the `eval_log_score` docstring apply.
 
+With `keep_predictions=True` each result keeps `truth`, the truth its
+`prediction` was scored against: the test rows of `data` renamed to
+`time_future`, with its dates, or with a `transform` the truth that
+`transform` returns. It is aligned with `prediction` by coordinates, so `pit`
+gives the probability integral transform (PIT) values of every window,
+including a shorter final window, and the values can be pooled over the
+windows into one histogram:
+
+```python
+results = backtest(data, covariates, model_fn, keep_predictions=True)
+rng = np.random.default_rng(0)  # one generator: fresh tie-breaks in every window
+pit_values = [pit(result.prediction, result.truth, random_seed=rng) for result in results]
+pooled = xr.concat(pit_values, dim="time_future")  # keeps each window's dates
+```
+
+`truth` works with a forecaster class and with a `forecast_fn` closure alike.
+Without `keep_predictions=True` the field is `None`. Like `prediction`, it is
+not a column of the `results_to_dataframe` table.
+
 ```{eval-rst}
 .. automodule:: pymc_forecast.evaluate
    :members:
