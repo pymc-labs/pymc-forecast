@@ -5,6 +5,7 @@ import pytensor.tensor as pt
 from pymc.distributions.shape_utils import change_dist_size
 from pytensor.tensor.basic import get_underlying_scalar_constant_value
 from pytensor.tensor.exceptions import NotScalarConstantError
+from pytensor.tensor.shape import Shape, Shape_i
 
 from pymc_forecast.exceptions import HorizonError
 
@@ -66,19 +67,32 @@ def _unregistered_random_ancestors(dist: pt.TensorVariable, model) -> list:
     Distributions without a logp (e.g. a random-only ``CustomDist``) are
     checked through their inputs instead.
     """
-    registered = {id(rv) for rv in model.basic_RVs}
-    found, seen = [], set()
     (replaced,) = model.replace_rvs_by_values([dist])
     try:
-        stack = [pm.logp(replaced, replaced.type(), warn_rvs=False)]
+        graphs = [pm.logp(replaced, replaced.type(), warn_rvs=False)]
     except NotImplementedError:
-        stack = list(replaced.owner.inputs)
+        graphs = list(replaced.owner.inputs)
+    return unregistered_random_variables(graphs, model)
+
+
+def unregistered_random_variables(graphs, model) -> list:
+    """Random variables in ``graphs`` that ``model`` does not register.
+
+    The search stops at every random variable, registered or not, so what
+    lies behind a model variable is not searched. It also stops at a shape
+    lookup: reading the shape of a random variable does not draw it, and
+    some PyMC releases (5.28) keep a mixture component in the logp graph
+    only for its shape.
+    """
+    registered = {id(rv) for rv in model.basic_RVs}
+    found, seen = [], set()
+    stack = list(graphs)
     while stack:
         var = stack.pop()
         if id(var) in seen:
             continue
         seen.add(id(var))
-        if var.owner is None:
+        if var.owner is None or isinstance(var.owner.op, Shape | Shape_i):
             continue
         if isinstance(var, pt.TensorVariable) and hasattr(var.owner.op, "ndim_supp"):
             if id(var) not in registered:

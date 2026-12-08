@@ -31,6 +31,33 @@ nothing remains.
 shorter final window has fewer step rows, with no padding by missing values,
 and an in-sample value repeats on each step row of its window.
 
+`backtest(log_score=True)` adds `log_score` to each window's metrics: the
+model's own log density at the window's truth, reduced by `eval_log_score`. It is in nats per element and is not negated, so higher is
+better. Each window passes its truth (the test rows of `data`, renamed to
+`time_future`) to the forecaster's `forecast` as `truth`, which records
+`forecast_logp`, the log density of the truth for each draw:
+
+```python
+results = backtest(data, covariates, model_fn, log_score=True)
+results = backtest(data, covariates, model_fn, log_score=True, by="time_future")  # scores by step
+results = backtest(data, covariates, model_fn, log_score=True, keep_predictions=True)
+eval_log_score(results[0].forecast_logp, by="series")  # rescore by series, no refit
+```
+
+`log_score` follows `by` like every other metric, including the rename of
+`time_future` to `step`, and is a column of the `results_to_dataframe` table.
+With `keep_predictions=True` each result also keeps `forecast_logp` on
+`time_future` with its dates, so the log score can be recomputed by another
+dim without refitting; otherwise the field is `None`. There is no in-sample
+log score.
+
+The log score needs the model's density, so `backtest` raises `ValueError`
+before the first fit when `log_score=True` is combined with a `forecast_fn`
+closure, with `transform`, with a `var_name` other than `"forecast"`, with a
+forecaster class whose `forecast` has no `truth` parameter, such as
+`StatespaceForecaster`, or with `metrics` that already name a metric
+`log_score`. The caveats in the `eval_log_score` docstring apply.
+
 ```{eval-rst}
 .. automodule:: pymc_forecast.evaluate
    :members:
