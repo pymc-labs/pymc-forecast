@@ -8,6 +8,64 @@ breaking change, made only in a minor release and called out here.
 
 ## Unreleased
 
+- `backtest` takes a keyword-only `log_score` (default `False`, which
+  changes nothing). With `True`, each window passes its truth to the
+  forecaster's `forecast` as `truth` and adds `log_score`, the
+  `eval_log_score` of the returned `forecast_logp`, to the window's metrics.
+  It follows `by`, including the rename of `time_future` to `step`, and is a
+  column of the `results_to_dataframe` table. There is no in-sample log
+  score. `BacktestResult` gains a `forecast_logp` field, kept on
+  `time_future` with its dates when both `keep_predictions=True` and
+  `log_score=True` and `None` otherwise, from which `eval_log_score`
+  reproduces the window's `log_score` or rescores it by another dim without
+  refitting. Before the first fit, `log_score=True` raises `ValueError` when
+  combined with `forecast_fn`, `transform`, a `var_name` other than
+  `"forecast"`, a forecaster class whose `forecast` has no `truth`
+  parameter, such as `StatespaceForecaster`, or `metrics` that already name
+  a metric `log_score`
+  ([#102](https://github.com/pymc-labs/pymc-forecast/issues/102)).
+- `truth` raises `ValueError` before predictive sampling, with a message
+  that names the rule that failed, for a model whose `forecast_logp` would
+  be missing or wrong: `forecast` is not a random variable of the model (the
+  `ssoe` models, or any `forecast` computed as a Deterministic); `forecast`
+  is registered without dims, so the truth cannot be aligned to it; PyMC
+  cannot compute the density (a `pm.CustomDist` given only `random=`); the
+  density depends on random variables from outside the model
+  (`pm.Censored`, `pm.CustomDist(dist=...)`, a parameter that is a
+  Deterministic wrapping a random variable), which PyMC would only warn
+  about while giving densities wrong by several nats; the density is joint
+  over some of the dims of `forecast` (the horizon of a `predict_mvn` model,
+  or the series of a multivariate Normal), which the message names; or the
+  model already has a variable named `forecast_logp`. Mixture,
+  zero-inflated and truncated likelihoods are supported. The state-space
+  forecaster and forecast closures are not
+  ([#102](https://github.com/pymc-labs/pymc-forecast/issues/102)).
+- `eval_log_score(forecast_logp, *, by=None)` reduces `forecast_logp`, the
+  log density of the truth under each sample, to a log score: the
+  log-mean-exp over the sample dims for each element, then the mean over the
+  other dims, or over all of them except `by`. It returns a float, or a
+  `DataArray` over the `by` dims with `by`, which raises the same errors as
+  on the other metrics. The score is not negated: higher is better. NumPy
+  input takes the sample axis first, and a missing value in `forecast_logp`
+  gives a missing score. Its docstring lists the caveats of the score: few
+  samples, latents on the forecast horizon, and hurdle models
+  ([#102](https://github.com/pymc-labs/pymc-forecast/issues/102)).
+- `forecast` and the `forecast` method of `Forecaster`, `HMCForecaster` and
+  `PathfinderForecaster` take `truth`, the ground-truth values over the
+  forecast horizon (default `None`, which changes nothing). With it, the
+  `predictions` group gains `forecast_logp`: for each draw and each element
+  of `forecast`, the log density of the truth under the model, with the
+  dims and coordinates of `forecast`. The public constant
+  `FORECAST_LOGP_VAR` holds the name, and the output schema page lists it.
+  The `forecast` draws are identical with and without `truth` for the same
+  seed. Labeled truth is aligned to `forecast` by dim name and label
+  (timezone-aware dates match as instants); truth that does not cover every
+  step and batch element exactly, or that is not whole numbers for an
+  integer-valued `forecast`, raises `ValueError`. A missing truth value
+  gives a missing `forecast_logp`. With `truth`, `forecast_logp` is added
+  to `var_names`, whether the defaults or a list of your own; listing
+  `"forecast_logp"` in `var_names` without `truth` raises `ValueError`
+  ([#102](https://github.com/pymc-labs/pymc-forecast/issues/102)).
 - `backtest` takes a keyword-only `by`, with the same names as
   `evaluate_forecast`. With `by` each value in a result's `metrics` is a
   `DataArray` over the `by` dims. Each window applies `transform`, checks `by`

@@ -66,13 +66,23 @@ def _unregistered_random_ancestors(dist: pt.TensorVariable, model) -> list:
     Distributions without a logp (e.g. a random-only ``CustomDist``) are
     checked through their inputs instead.
     """
-    registered = {id(rv) for rv in model.basic_RVs}
-    found, seen = [], set()
     (replaced,) = model.replace_rvs_by_values([dist])
     try:
-        stack = [pm.logp(replaced, replaced.type(), warn_rvs=False)]
+        graphs = [pm.logp(replaced, replaced.type(), warn_rvs=False)]
     except NotImplementedError:
-        stack = list(replaced.owner.inputs)
+        graphs = list(replaced.owner.inputs)
+    return unregistered_random_variables(graphs, model)
+
+
+def unregistered_random_variables(graphs, model) -> list:
+    """Random variables in ``graphs`` that ``model`` does not register.
+
+    The search stops at every random variable, registered or not, so what
+    lies behind a model variable is not searched.
+    """
+    registered = {id(rv) for rv in model.basic_RVs}
+    found, seen = [], set()
+    stack = list(graphs)
     while stack:
         var = stack.pop()
         if id(var) in seen:

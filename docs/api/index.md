@@ -7,7 +7,7 @@ dataset loaders (`pymc_forecast.datasets`).
 - [`pymc_forecast.model`](model.md) — Model-building core: `Horizon`, `innovations`, `predict`, `build_model`, and the `ForecastingModel` facade.
 - [`pymc_forecast.fit`](fit.md) — Functional fitters: `FitResult`, `fit_vi`, `fit_mcmc`, `fit_pathfinder`, `draw_posterior`.
 - [`pymc_forecast.forecaster`](forecaster.md) — Forecaster classes: `Forecaster` (ADVI), `HMCForecaster` (NUTS), `PathfinderForecaster`.
-- [`pymc_forecast.prediction`](prediction.md) — Posterior-predictive plumbing: `forecast`, `predict_in_sample`, `thin_draws`.
+- [`pymc_forecast.prediction`](prediction.md) — Posterior-predictive plumbing: `forecast` (with `truth`, the log density `forecast_logp`), `predict_in_sample`, `thin_draws`.
 - [`pymc_forecast.evaluate`](evaluate.md) — Rolling/expanding-window backtesting: `backtest`, `BacktestResult`, `results_to_dataframe`.
 - [`pymc_forecast.metrics`](metrics.md) — Dim-aware forecast metrics: CRPS, pinball, interval score, coverage, MASE, `evaluate_forecast`.
 - [`pymc_forecast.features`](features.md) — Feature builders: Fourier design matrices and periodic tiling.

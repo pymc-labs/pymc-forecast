@@ -30,6 +30,7 @@ The group names follow the ArviZ convention (out-of-sample predictions live in
 | `forecast` | {data}`pymc_forecast.FORECAST_VAR` | `predictions` | the forecast-horizon variable |
 | `mu_future` | {data}`pymc_forecast.MU_FORECAST_VAR` | `predictions` | noise-free latent predictor over the forecast horizon |
 | `expected_observation_future` | {data}`pymc_forecast.EXPECTED_OBSERVATION_FORECAST_VAR` | `predictions` | optional conditional expected observation over the forecast horizon |
+| `forecast_logp` | {data}`pymc_forecast.FORECAST_LOGP_VAR` | `predictions` | log density of the truth under the model for each draw, recorded when the ground-truth values are passed as `forecast(..., truth=...)`; same dims as `forecast` |
 | `{name}_future` | — | `predictions` | forecast-horizon slice of each per-step latent registered by `innovations` (and by `markov_series` / `ssoe` for their own future names) |
 
 `mu` / `mu_future` carry the full draw-level samples of the latent passed to
@@ -58,6 +59,15 @@ factory. These names are reserved just like `mu` / `mu_future` — a model body
 must not define its own `expected_observation` or `expected_observation_future`
 variable, whether or not it passes `expected_observation=`. Models that omit
 the argument retain the previous output schema.
+
+`forecast_logp` is recorded only when the ground-truth values are passed as
+`truth` to {func}`pymc_forecast.forecast` or to the `forecast` method of
+`Forecaster`, `HMCForecaster` and `PathfinderForecaster`. Each value is the log
+density (for a count model, the log probability mass) of the truth at that
+element, given the parameters and future latents of that draw. Labeled truth
+is aligned to `forecast` by dim name and label, and a missing truth value
+gives a missing `forecast_logp`. With `truth`, the name is reserved: a
+model body that defines its own `forecast_logp` variable is rejected.
 
 The statespace adapter additionally exposes the latent state trajectories as
 `forecast_latent` in its `predictions` group.

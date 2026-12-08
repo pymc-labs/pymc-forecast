@@ -572,6 +572,38 @@ def _validate_covariate_structure(covariates: xr.DataArray, fut: xr.DataArray) -
     _validate_shared_coords(covariates, fut, context="prediction covariates")
 
 
+def _truth_reordered_to(truth: xr.DataArray, dim: str, labels, *, called: str) -> xr.DataArray:
+    """``truth`` reordered along ``dim`` to ``labels``, the labels of the ``called`` on ``dim``.
+
+    ``labels`` is a ``pandas.Index``. Labels are matched with
+    ``Index.get_indexer``, so timezone-aware dates match as instants and
+    datetimes match whatever their stored resolution.
+
+    Raises
+    ------
+    ValueError
+        If ``labels`` or the labels of ``truth`` on ``dim`` are not unique,
+        or ``truth`` does not hold exactly ``labels``, in any order.
+    """
+    got = truth.get_index(dim)
+    if not (labels.is_unique and got.is_unique):
+        msg = (
+            f"{called} and truth coordinates must be unique along '{dim}'; the {called} has "
+            f"{labels.tolist()!r}, the truth {got.tolist()!r}"
+        )
+        raise ValueError(msg)
+    if got.equals(labels):
+        return truth
+    indexer = got.get_indexer(labels)
+    if len(got) != len(labels) or (indexer < 0).any():
+        msg = (
+            f"{called} and truth coordinates must match along '{dim}', in any order; the "
+            f"{called} has {labels.tolist()!r}, the truth {got.tolist()!r}"
+        )
+        raise ValueError(msg)
+    return truth.isel({dim: indexer})
+
+
 def _validate_shared_coords(left: xr.DataArray, right: xr.DataArray, *, context: str) -> None:
     """Reject positional ambiguity on shared non-time dimensions."""
     for dim in left.dims:

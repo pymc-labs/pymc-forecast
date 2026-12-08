@@ -19,14 +19,17 @@ from collections.abc import Sequence
 
 import numpy as np
 import pymc as pm
+import pytensor.tensor as pt
 import xarray as xr
 
+from pymc_forecast._dist import unregistered_random_variables
 from pymc_forecast.data import (
     CHAIN_DIM,
     DRAW_DIM,
     FUTURE_DIM,
     TIME_DIM,
     _single_zone,
+    _truth_reordered_to,
     as_dataarray,
     as_time_index,
     null_covariates,
@@ -43,12 +46,21 @@ from pymc_forecast.model import (
 )
 
 __all__ = [
+    "FORECAST_LOGP_VAR",
     "forecast",
     "posterior_dataset",
     "predict_in_sample",
     "prediction_samples",
     "thin_draws",
 ]
+
+FORECAST_LOGP_VAR = "forecast_logp"
+"""Name of the log density of the truth, recorded by :func:`forecast` given ``truth``.
+
+It holds, for each draw and each element of ``"forecast"``, the log density
+of the truth under the model, with the dims and coordinates of
+``"forecast"``.
+"""
 
 PREDICTIVE_GROUPS = ("predictions", "posterior_predictive")
 """Result groups holding draw-level predictive samples, in lookup order."""
@@ -439,6 +451,124 @@ def _sample_predictive(
     return _restore_time_index(_concat_draw_chunks(chunks), model)
 
 
+def _aligned_truth(truth, model: pm.Model, dims: tuple[str, ...]) -> np.ndarray:
+    """The values of ``truth`` in the dim order and labels of ``"forecast"``.
+
+    A ``DataArray`` must have exactly the forecast's dims. It is transposed to
+    their order and reordered to the model's labels on each dim that both
+    label; ``pm.logp`` does no alignment of its own. Other input is
+    positional. Either way the result must have the forecast's shape: the
+    truth covers every step and batch element, and nothing is broadcast.
+    """
+    import pandas as pd
+
+    shape = tuple(int(model.dim_lengths[dim].eval()) for dim in dims)
+    if isinstance(truth, xr.DataArray):
+        if set(truth.dims) != set(dims):
+            msg = f"truth dims {truth.dims} must be the forecast dims {dims}, in any order"
+            raise ValueError(msg)
+        truth = truth.transpose(*dims)
+        for dim in dims:
+            labels = model.coords.get(dim)
+            if labels is not None and dim in truth.coords:
+                labels = pd.Index(list(labels))
+                truth = _truth_reordered_to(truth, dim, labels, called=FORECAST_VAR)
+        truth = truth.values
+    values = np.asarray(truth)
+    if values.shape != shape:
+        msg = (
+            f"truth shape {values.shape} must equal the forecast shape {shape} over "
+            f"dims {dims}; truth is not broadcast"
+        )
+        raise ValueError(msg)
+    return values
+
+
+def _forecast_log_density(model: pm.Model, rv, value: np.ndarray, dims: tuple[str, ...]):
+    """The log density of ``value`` under ``rv``, the model's ``"forecast"`` variable.
+
+    Raises ``ValueError``, naming the rule, when PyMC cannot compute it, when
+    it is joint over some of ``dims`` (the dims of ``rv``) instead of one value
+    per element, or when it depends on random variables the model does not
+    register. PyMC
+    derives some densities (``Censored``, ``CustomDist(dist=...)``) from a
+    cloned graph whose copies of the model's variables would be drawn afresh
+    in predictive sampling instead of taken from the posterior.
+    """
+    try:
+        logp = pm.logp(rv, value, warn_rvs=False)
+    except NotImplementedError as err:
+        msg = (
+            f"the log density of '{FORECAST_VAR}' cannot be computed: PyMC has no logp "
+            f"for its distribution (for example a CustomDist given only random=). {err}"
+        )
+        raise ValueError(msg) from err
+    if logp.ndim != rv.ndim:
+        # A multivariate distribution's support dims are its last dims, and its
+        # log density has one value for each element of the dims before them.
+        msg = (
+            f"the log density of '{FORECAST_VAR}' is joint over its dims {dims[logp.ndim :]} "
+            "(as in predict_mvn models, which are joint over time_future), not one value per "
+            "element; truth needs a density per element"
+        )
+        raise ValueError(msg)
+    outside = unregistered_random_variables([logp], model)
+    if outside:
+        names = sorted({var.name or type(var.owner.op).__name__ for var in outside})
+        msg = (
+            f"the log density of '{FORECAST_VAR}' depends on random variables from outside "
+            f"the model ({', '.join(names)}), which predictive sampling would draw afresh "
+            "instead of taking from the posterior. pm.Censored, pm.CustomDist(dist=...) and "
+            "a Deterministic that wraps a random variable are not supported"
+        )
+        raise ValueError(msg)
+    return logp
+
+
+def _add_forecast_logp(model: pm.Model, truth) -> None:
+    """Register the log density of ``truth`` under ``"forecast"`` as a Deterministic."""
+    if FORECAST_LOGP_VAR in model.named_vars:
+        msg = (
+            f"truth records the log density as '{FORECAST_LOGP_VAR}', but the model already "
+            f"has a variable named '{FORECAST_LOGP_VAR}'; rename the model's variable"
+        )
+        raise ValueError(msg)
+    rv = model[FORECAST_VAR]
+    if not any(rv is model_rv for model_rv in model.basic_RVs):
+        msg = (
+            f"truth needs '{FORECAST_VAR}' to be a random variable of the model, but it is "
+            "not a random variable of the model: it is computed from other variables (as in "
+            "the ssoe models), so it has no density of its own to evaluate"
+        )
+        raise ValueError(msg)
+    dims = model.named_vars_to_dims.get(FORECAST_VAR)
+    if dims is None or None in dims:
+        msg = (
+            f"truth needs a name for every dim of '{FORECAST_VAR}', but it is registered "
+            f"without dims (or with an unnamed dim), so truth cannot be aligned to it and "
+            f"'{FORECAST_LOGP_VAR}' has no dims to take; register '{FORECAST_VAR}' with "
+            "dims=('time_future', ...)"
+        )
+        raise ValueError(msg)
+    values = np.asarray(_aligned_truth(truth, model, dims), dtype=float)
+    missing = np.isnan(values)
+    whole = missing | (np.isfinite(values) & (values == np.round(values)))
+    if np.issubdtype(np.dtype(rv.dtype), np.integer) and not whole.all():
+        bad = values[~whole]
+        msg = (
+            f"truth must be whole numbers for the integer-valued '{FORECAST_VAR}', "
+            f"got {bad[:3].tolist()!r}"
+        )
+        raise ValueError(msg)
+    # A count density would read a missing value cast to an integer as a real
+    # count, so the density is evaluated at a placeholder and masked instead.
+    logp = _forecast_log_density(model, rv, np.where(missing, 0, values).astype(rv.dtype), dims)
+    if missing.any():
+        logp = pt.where(missing, np.nan, logp)
+    with model:
+        pm.Deterministic(FORECAST_LOGP_VAR, logp, dims=dims)
+
+
 def _default_var_names(model: pm.Model) -> list[str]:
     """The forecast variable, every ``*_future`` latent, and the noise-free
     predictors registered as Deterministics, for the output."""
@@ -463,6 +593,7 @@ def forecast(
     batch_size: int | None = None,
     random_seed=None,
     progressbar: bool = False,
+    truth=None,
 ):
     """Sample probabilistic forecasts over the covariate horizon.
 
@@ -470,6 +601,45 @@ def forecast(
     ``"time"``; the surplus covariate steps are the forecast horizon. The
     posterior is replayed for in-sample latents while ``*_future`` variables
     (absent from it) are drawn fresh.
+
+    Given ``truth``, the ground-truth values over the forecast horizon, the
+    ``predictions`` group also holds ``"forecast_logp"``
+    (:data:`FORECAST_LOGP_VAR`): for each draw and each element of
+    ``"forecast"``, the log density of the truth under the model,
+    conditional on that draw's parameters and future latents. It has the
+    dims and coordinates of ``"forecast"``. For a count model it is the log
+    probability mass, so it is exact for counts. It is computed alongside
+    the forecast from the same draws, and the ``"forecast"`` draws are
+    identical with and without ``truth`` for the same ``random_seed``.
+    :func:`~pymc_forecast.metrics.eval_log_score` reduces it to a log score;
+    its docstring lists the caveats of that score.
+
+    ``truth`` needs a model whose ``"forecast"`` has a density per element
+    that PyMC can compute from the model's own variables. Before any
+    predictive sampling, these kinds of model are rejected with a
+    ``ValueError`` that names the rule they break:
+
+    - ``"forecast"`` is not a random variable of the model but computed from
+      other variables, as in the :func:`~pymc_forecast.ssoe.ssoe` models or a
+      ``pm.Deterministic`` named ``"forecast"``;
+    - ``"forecast"`` is registered without dims, or with an unnamed dim, so
+      the truth cannot be aligned to it (only a hand-written model can do
+      this: :func:`~pymc_forecast.model.predict` always sets the dims);
+    - PyMC cannot compute its density, as for a ``pm.CustomDist`` given only
+      ``random=``;
+    - its density depends on random variables from outside the model, as for
+      ``pm.Censored``, ``pm.CustomDist(dist=...)``, or a parameter that is a
+      ``pm.Deterministic`` wrapping a random variable;
+    - its density is joint over some of its dims instead of one value per
+      element, as in :func:`~pymc_forecast.gaussian.predict_mvn` models
+      (joint over ``"time_future"``) or a multivariate Normal over
+      ``"series"``; the message names the dims;
+    - the model already has a variable named ``"forecast_logp"``.
+
+    The state-space forecaster
+    (:class:`~pymc_forecast.statespace.StatespaceForecaster`, whose
+    ``forecast`` has no ``truth``) and forecast closures (the ``forecast_fn``
+    of :func:`~pymc_forecast.evaluate.backtest`) are not supported.
 
     Parameters
     ----------
@@ -497,9 +667,12 @@ def forecast(
         Default: ``"forecast"``, all ``*_future`` latents, and — for models
         registered through :func:`~pymc_forecast.model.predict` — the
         noise-free ``"mu_future"`` predictor plus
-        ``"expected_observation_future"`` when supplied by the model. On very
-        wide panels, restricting this to ``["forecast"]`` also shrinks the
-        result's memory footprint.
+        ``"expected_observation_future"`` when supplied by the model, and
+        ``"forecast_logp"`` when ``truth`` is given. On very wide panels,
+        restricting this to ``["forecast"]`` also shrinks the result's memory
+        footprint. With ``truth``, ``"forecast_logp"`` is added to a list of
+        your own too; listing ``"forecast_logp"`` without ``truth`` raises
+        ``ValueError``.
     batch_size : int, optional
         Maximum posterior draws (per chain) per predictive pass. When set,
         the posterior is processed in consecutive blocks of at most this many
@@ -513,13 +686,25 @@ def forecast(
         Seed for thinning and predictive sampling.
     progressbar : bool, default False
         Show the sampling progress bar.
+    truth : xarray.DataArray or array_like, optional
+        Ground-truth values over the forecast horizon, to record
+        ``"forecast_logp"``. A ``DataArray`` must have exactly the dims of
+        ``"forecast"`` (``"time_future"`` and the batch dims of ``data``) and,
+        on each labeled dim, the same labels in any order; it is aligned to
+        ``"forecast"`` by dim name and label. Other input is positional and
+        must have the shape of ``"forecast"`` without the sample dims. Nothing
+        is broadcast. A missing value (``NaN``) gives a missing
+        ``"forecast_logp"`` there. For an integer-valued ``"forecast"`` (a
+        count model) every other value must be a whole number. ``None`` (the
+        default) records no density.
 
     Returns
     -------
     xarray.DataTree or arviz.InferenceData
         Result of ``pm.sample_posterior_predictive`` (a DataTree with current
         PyMC/ArviZ, InferenceData with older releases), with a
-        ``predictions`` group carrying ``time_future`` coords.
+        ``predictions`` group carrying ``time_future`` coords, and
+        ``"forecast_logp"`` when ``truth`` is given.
 
     Raises
     ------
@@ -541,10 +726,22 @@ def forecast(
         variable the model declares without dims. The posterior is not
         reindexed.
     ValueError
-        If ``num_samples`` or ``batch_size`` is not positive.
+        If ``num_samples`` or ``batch_size`` is not positive. Also if
+        ``truth`` does not cover every step and batch element of
+        ``"forecast"`` exactly (other dims, other or duplicated labels, or
+        another shape), if it holds a value that is not a whole number for an
+        integer-valued ``"forecast"``, if ``var_names`` lists
+        ``"forecast_logp"`` without ``truth``, or if ``truth`` is given for a
+        kind of model listed above as rejected. Each is raised before
+        predictive sampling starts.
     TypeError
         If ``posterior`` has no ``posterior`` group.
     """
+    if var_names is not None:
+        var_names = list(var_names)
+        if truth is None and FORECAST_LOGP_VAR in var_names:
+            msg = f"var_names lists {FORECAST_LOGP_VAR!r}, which needs truth="
+            raise ValueError(msg)
     model = build_model(model_fn, data, covariates)
     if FORECAST_VAR not in model.named_vars:
         msg = (
@@ -552,12 +749,21 @@ def forecast(
             f"longer than data along '{TIME_DIM}'"
         )
         raise HorizonError(msg)
+    if var_names is None:
+        var_names = _default_var_names(model)
+    if truth is not None:
+        _add_forecast_logp(model, truth)
+        # PyMC seeds each random variable in the order a depth-first search from
+        # the last listed variable finds it (pymc.pytensorf.compile). Listed
+        # first, "forecast_logp" is searched last, so every other variable gets
+        # the seed it gets without truth and the "forecast" draws do not change.
+        var_names = [FORECAST_LOGP_VAR, *(name for name in var_names if name != FORECAST_LOGP_VAR)]
     if num_samples is not None:
         posterior = thin_draws(posterior, num_samples, random_seed)
     return _sample_predictive(
         posterior_dataset(posterior),
         model,
-        list(var_names) if var_names is not None else _default_var_names(model),
+        var_names,
         predictions=True,
         batch_size=batch_size,
         random_seed=random_seed,

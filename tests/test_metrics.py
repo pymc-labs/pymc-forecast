@@ -11,6 +11,7 @@ from pymc_forecast.metrics import (
     eval_coverage,
     eval_crps,
     eval_interval_score,
+    eval_log_score,
     eval_mae,
     eval_pinball,
     eval_rmse,
@@ -412,3 +413,76 @@ class TestScoresByDims:
         message = str(error.value)
         assert "'series'" in message
         assert "no named value dims" in message
+
+
+def normal_logpdf(value, mean, scale=1.0):
+    """Log density of a Normal(mean, scale) at value."""
+    return -0.5 * ((value - mean) / scale) ** 2 - np.log(scale * np.sqrt(2.0 * np.pi))
+
+
+class TestLogScore:
+    def test_finite_mixture_matches_the_closed_form(self):
+        # Each chain holds the means -1, 0.5, 0.5, 3, so the forecast is the
+        # mixture 1/4 N(-1, 1) + 1/2 N(0.5, 1) + 1/4 N(3, 1) at every step.
+        means = np.array([-1.0, 0.5, 0.5, 3.0])
+        truth = np.array([-2.0, 0.0, 1.0, 4.0])
+        forecast_logp = xr.DataArray(
+            np.broadcast_to(normal_logpdf(truth, means[:, None]), (2, 4, 4)),
+            dims=("chain", "draw", "time_future"),
+        )
+        weights = {-1.0: 0.25, 0.5: 0.5, 3.0: 0.25}
+        density = sum(
+            weight * np.exp(-0.5 * (truth - mean) ** 2) / np.sqrt(2.0 * np.pi)
+            for mean, weight in weights.items()
+        )
+        result = eval_log_score(forecast_logp)
+        assert isinstance(result, float)
+        assert result == pytest.approx(np.log(density).mean(), rel=1e-12)
+
+    def test_numpy_input_takes_the_sample_axis_first(self):
+        # Element 0 has densities 1 and 3 (mean 2), element 1 has 4 and 4 (mean 4),
+        # each times exp(-1000), which underflows without a shift by the largest
+        # value: the score is (log 2 + log 4) / 2 - 1000.
+        forecast_logp = np.log([[1.0, 4.0], [3.0, 4.0]]) - 1000.0
+        result = eval_log_score(forecast_logp)
+        assert isinstance(result, float)
+        assert result == pytest.approx(1.5 * np.log(2.0) - 1000.0, rel=1e-12)
+
+    def test_score_by_equals_the_score_on_each_slice(self, panel):
+        pred, truth = panel
+        forecast_logp = normal_logpdf(truth, pred, scale=2.0)
+        names = ["series", "time_future"]
+        result = eval_log_score(forecast_logp, by=names)
+        assert result.dims == tuple(names)
+        for name in names:
+            assert result.get_index(name).equals(pred.get_index(name))
+        for position in np.ndindex(result.shape):
+            labels = {name: result[name].values[i] for name, i in zip(names, position, strict=True)}
+            expected = eval_log_score(forecast_logp.sel(labels))
+            assert result.sel(labels).item() == pytest.approx(expected, rel=1e-12)
+
+    def test_invalid_by_names_the_value_and_lists_the_value_dims(self, panel):
+        pred, truth = panel
+        forecast_logp = normal_logpdf(truth, pred).transpose("chain", "draw", ...)
+        with pytest.raises(ValueError, match="by") as error:
+            eval_log_score(forecast_logp, by="draw")
+        message = str(error.value)
+        assert "'draw'" in message
+        assert "forecast_logp's value dims ('time_future', 'series')" in message
+        assert "prediction" not in message
+
+    def test_missing_value_gives_a_missing_score(self, panel):
+        pred, truth = panel
+        missing_truth = truth.copy()
+        missing_truth[{"time_future": 2, "series": 1}] = np.nan  # one element of series b
+        forecast_logp = normal_logpdf(missing_truth, pred)
+        assert np.isnan(eval_log_score(forecast_logp))
+        by_series = eval_log_score(forecast_logp, by="series")
+        assert np.isnan(by_series.sel(series="b").item())
+        assert np.isfinite(by_series.sel(series=["a", "c"]).values).all()
+
+    def test_input_without_samples_rejected(self):
+        # Without the check, each element would be read as one sample.
+        forecast_logp = xr.DataArray(np.zeros((4, 3)), dims=("time_future", "series"))
+        with pytest.raises(ValueError, match="sample"):
+            eval_log_score(forecast_logp)

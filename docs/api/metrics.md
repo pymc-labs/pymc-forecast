@@ -22,6 +22,30 @@ MAE of every slice by the same scale, pooled over the whole training data.
 when it names a sample dim (`chain`, `draw`, `sample`) or a name that is
 not a dim of the prediction, and when it names a dim twice.
 
+`eval_log_score(forecast_logp, *, by=None)` reduces `forecast_logp`, the log
+density of the truth under each sample, to a log score. For each
+element it takes the log of the mean density over the samples (the
+log-mean-exp of `forecast_logp` over the sample dims), then the mean over the
+elements:
+
+$$
+\text{log score} = \frac{1}{N} \sum_{i=1}^{N} \log\Big(\frac{1}{S} \sum_{s=1}^{S} \exp \ell_{s,i}\Big)
+$$
+
+where $\ell_{s,i}$ is `forecast_logp` at sample $s$ of $S$ and element $i$ of
+$N$. The score is in nats per element and is not negated: higher is better.
+
+```python
+eval_log_score(forecast_logp)  # float
+eval_log_score(forecast_logp, by="time_future")  # DataArray over time_future
+```
+
+`by` works as on the other metrics and raises the same errors. NumPy input
+takes the sample axis first; `by` needs a labeled `forecast_logp`. A missing
+value in `forecast_logp` gives a missing score. The warnings in the
+`eval_log_score` docstring below say when the score is noisy or not
+comparable: few samples, latents on the forecast horizon, and hurdle models.
+
 ```{eval-rst}
 .. automodule:: pymc_forecast.metrics
    :members:

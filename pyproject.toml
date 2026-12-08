@@ -40,6 +40,7 @@ dev = [
     "pytest-cov",
     "ruff",
     "pre-commit",
+    "scipy",
 ]
 docs = [
     "sphinx>=8",
