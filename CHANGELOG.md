@@ -8,6 +8,12 @@ breaking change, made only in a minor release and called out here.
 
 ## Unreleased
 
+- `predict` no longer rejects zero-inflated and hurdle likelihoods on PyMC
+  5.28 with "depends on random variables that are not model variables".
+  PyMC 5.28 keeps a mixture component in their log density only to read its
+  shape, and reading a shape does not draw the component. `innovations` and
+  the `ssoe` noise use the same check and accept these distributions too
+  ([#107](https://github.com/pymc-labs/pymc-forecast/pull/107)).
 - `BacktestResult` gains a `truth` field, kept only when
   `keep_predictions=True` and `None` otherwise: the truth the window's
   `prediction` was scored against, after `transform`, on `time_future` with

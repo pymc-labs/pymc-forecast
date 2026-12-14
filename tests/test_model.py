@@ -16,6 +16,7 @@ from example_models import (
     random_walk_model,
 )
 
+from pymc_forecast._dist import unregistered_random_variables
 from pymc_forecast.data import TIME_DIM
 from pymc_forecast.exceptions import HorizonError
 from pymc_forecast.model import ForecastingModel, Horizon, build_model, innovations, predict
@@ -735,3 +736,13 @@ def test_innovations_accepts_a_custom_dist_with_a_registered_scale():
         scale = pm.HalfNormal("scale", 1.0)
         innovations(h, "drift", pm.CustomDist.dist(scale, dist=scaled_normal))
     assert np.isfinite(model.compile_logp()(model.initial_point()))
+
+
+def test_a_random_variable_read_only_for_its_shape_is_not_outside_the_model():
+    # PyMC 5.28 keeps a mixture component in the logp graph only through its
+    # shape; reading a shape does not draw the variable, so it is not reported.
+    with pm.Model() as model:
+        level = pm.Normal("level")
+    component = pm.Poisson.dist(pt.exp(level), size=3)
+    assert unregistered_random_variables([pt.ones(component.shape) * level], model) == []
+    assert unregistered_random_variables([component + level], model) == [component]
