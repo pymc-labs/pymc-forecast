@@ -1,5 +1,6 @@
 import copy
 import functools
+import re
 
 import numpy as np
 import pandas as pd
@@ -909,6 +910,16 @@ class TestScoresByStepAndSeries:
             assert set(np.atleast_1d(pred_dates)) <= set(dates)
         expected_dims = ("series",) if by == "series" else ("step", "series")
         assert result.metrics["spy"].dims == expected_dims
+
+    @pytest.mark.parametrize(
+        "by",
+        ["step", [], "serie", ["series", "series"], "draw"],
+        ids=["step", "empty", "unknown_dim", "duplicate", "sample_dim"],
+    )
+    def test_wrong_by_rejected_before_any_fit(self, by):
+        data, cov = dated_panel_data(t_obs=13)
+        with pytest.raises(ValueError, match=re.escape(f"by={by!r}")):
+            backtest(data, cov, None, forecast_fn=never_called, by=by, **THREE_STEP_WINDOWS)
 
     def test_by_is_checked_against_the_transformed_prediction(self):
         kwargs = dict(

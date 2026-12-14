@@ -9,9 +9,10 @@ supported — ``"expanding"`` (train from the start of history) and
 numpyro_forecast / Pyro. Windows are positional (integer) slices along
 ``"time"``: results carry integer split points and the predictions keep their
 real time coords. With ``by``, each window's scores are kept by named dims;
-scores by ``time_future`` come back on a ``step`` dim counted from 1, so
-windows whose dates differ line up. With ``log_score=True``, each window also
-gets a log score from the model's own density at the window's truth.
+scores by ``time_future`` come back on a ``step`` dim, which
+:data:`~pymc_forecast.data.STEP_DIM` defines. With ``log_score=True``, each
+window also gets a log score from the model's own density at the window's
+truth.
 """
 
 import inspect
@@ -40,6 +41,7 @@ from pymc_forecast.metrics import (
     _SAMPLE_DIMS,
     DEFAULT_METRICS,
     Metric,
+    _check_by,
     _dim_names,
     eval_log_score,
     evaluate_forecast,
@@ -86,9 +88,8 @@ class BacktestResult:
     metrics : dict
         Metric name → value on the test window: a ``float``, or with ``by`` an
         ``xarray.DataArray`` over the ``by`` dims, with ``time_future``
-        replaced by ``step`` (integer coordinates from 1, where step 1 is the
-        first time point after the training data). With ``log_score=True``,
-        ``"log_score"`` follows the other metrics (see
+        replaced by ``step`` (see :data:`~pymc_forecast.data.STEP_DIM`). With
+        ``log_score=True``, ``"log_score"`` follows the other metrics (see
         :func:`~pymc_forecast.metrics.eval_log_score`; higher is better).
     train_metrics : dict, optional
         Metric name → in-sample value; empty unless ``eval_train=True``.
@@ -119,44 +120,6 @@ class BacktestResult:
     train_metrics: dict[str, float | xr.DataArray] = field(default_factory=dict)
     prediction: xr.DataArray | None = None
     forecast_logp: xr.DataArray | None = None
-
-    def _split_points(self) -> dict[str, int]:
-        """This window's split points, the table columns ``t0``, ``t1`` and ``t2``."""
-        return {"t0": self.t0, "t1": self.t1, "t2": self.t2}
-
-    def _sample_count_and_walltimes(self) -> dict[str, float]:
-        """This window's table columns ``num_samples``, ``train_walltime`` and ``test_walltime``."""
-        return {
-            "num_samples": self.num_samples,
-            "train_walltime": self.train_walltime,
-            "test_walltime": self.test_walltime,
-        }
-
-    def _score_columns(self) -> dict[str, float | xr.DataArray]:
-        """Each metric's score, then ``train_<name>`` for each in-sample metric's score."""
-        in_sample = {f"train_{name}": score for name, score in self.train_metrics.items()}
-        return {**self.metrics, **in_sample}
-
-    def _to_dataframe(self):
-        """This window's rows of :func:`results_to_dataframe` for a result of ``backtest(by=...)``.
-
-        Every metric of such a result is a DataArray over the ``by`` dims. The
-        table has one row per combination of ``by`` coordinates, and the ``by``
-        dims follow the split points. A score over fewer dims, such as an
-        in-sample score without ``step``, repeats on each row it covers.
-        """
-        by_dims = next(iter(self.metrics.values())).dims
-        scores = xr.Dataset(self._score_columns()).reset_coords(drop=True)
-        frame = scores.to_dataframe(dim_order=list(by_dims)).reset_index()
-        split_points = self._split_points()
-        for position, (name, value) in enumerate(split_points.items()):
-            frame.insert(position, name, value)
-        after_by_dims = len(split_points) + len(by_dims)
-        for position, (name, value) in enumerate(
-            self._sample_count_and_walltimes().items(), start=after_by_dims
-        ):
-            frame.insert(position, name, value)
-        return frame
 
 
 def _resolve_window_type(window_type: WindowType | None, train_window: int | None) -> WindowType:
@@ -569,9 +532,10 @@ def _window_scores(
 ) -> dict[str, float | xr.DataArray]:
     """Score one window, with each score by ``by`` on ``step`` instead of ``time_future``.
 
-    The metrics see ``time_future`` with its dates; only the result is renamed,
-    with integer coordinates from 1. Given ``forecast_logp``, the scores gain
-    ``log_score`` after the metrics, by the same ``by``.
+    The metrics see ``time_future`` with its dates; only the result is renamed
+    (``STEP_DIM`` in ``pymc_forecast.data`` defines a step). Given
+    ``forecast_logp``, the scores gain ``log_score`` after the metrics, by the
+    same ``by``.
     """
     scores = evaluate_forecast(pred, truth, metrics=metrics, by=by)
     if forecast_logp is not None:
@@ -822,16 +786,17 @@ def backtest(
         Value dims of the (transformed) prediction to keep in each window's
         scores, as in :func:`~pymc_forecast.metrics.evaluate_forecast`, such
         as ``"time_future"``, ``"series"`` or ``["time_future", "series"]``.
-        ``None`` (the default) gives one ``float`` per metric. Each window
-        applies ``transform``, checks ``by`` against the dims of the
-        prediction it returns, scores on ``time_future`` with its dates, and
-        then renames the scores' ``time_future`` dim to ``step``
-        (:data:`~pymc_forecast.data.STEP_DIM`), with integer coordinates from
-        1: step 1 is the first time point after the training data, so step 3
-        means the same thing in every window. A metric of
-        your own therefore receives ``time_future`` with real dates, never
-        ``step``. Nothing is renamed unless ``by`` names ``time_future``. A
-        shorter final window has fewer steps. In-sample scores
+        ``None`` (the default) gives one ``float`` per metric. Without a
+        ``transform``, ``by`` is checked against the dims of ``data``, with
+        ``time_future`` in place of ``time``, before any fit. With one, each
+        window applies ``transform`` and checks ``by`` against the dims of the
+        prediction it returns. Each window scores on ``time_future`` with its
+        dates, and then renames the scores' ``time_future`` dim to ``step``,
+        with integer coordinates from 1 (see
+        :data:`~pymc_forecast.data.STEP_DIM`). A metric of your own therefore
+        receives ``time_future`` with real dates, never ``step``. Nothing is
+        renamed unless ``by`` names ``time_future``. A shorter final window
+        has fewer steps. In-sample scores
         (``eval_train=True``) use ``by`` without ``time_future``, and are
         ``float`` when nothing remains.
     log_score : bool, default False
@@ -872,16 +837,19 @@ def backtest(
         ``forecast_fn`` or without ``eval_train``; ``eval_train`` is set with
         ``forecast_fn`` and no ``in_sample_fn``, or with a ``var_name`` other
         than ``"forecast"``; ``data`` is a ``Dataset`` and ``transform`` is
-        not given; or ``log_score=True`` is combined with ``forecast_fn``,
+        not given; without a ``transform``, ``by`` is empty, names a dim
+        twice, or names a sample dim or anything else that is not a dim of
+        ``data`` (with ``time_future`` in place of ``time``), such as
+        ``"step"``; or ``log_score=True`` is combined with ``forecast_fn``,
         ``transform``, a ``var_name`` other than ``"forecast"``, a
         ``forecaster_cls`` whose ``forecast`` method does not accept
         ``truth``, or ``metrics`` that already name a metric
         ``"log_score"``. After a closure call, if its draws have no sample
-        dim. When a window is scored, if ``by`` is empty or names a sample
-        dim or a name that is not a dim of the (transformed) prediction,
-        or names a dim twice. With ``log_score=True``,
-        the errors of :func:`~pymc_forecast.prediction.forecast` for a truth
-        or a model the log score cannot handle propagate.
+        dim. With a ``transform``, the same checks of ``by`` against the dims
+        of the transformed prediction, when the first window is scored. With
+        ``log_score=True``, the errors of
+        :func:`~pymc_forecast.prediction.forecast` for a truth or a model the
+        log score cannot handle propagate.
     TypeError
         Before any fit, if ``data`` is a ``Dataset`` and ``forecast_fn`` is
         not given, or ``batch_size`` is set and a method of
@@ -921,6 +889,12 @@ def backtest(
             metrics=metrics,
         )
     data_obj = _as_backtest_data(data)
+    if by is not None and transform is None:
+        # Without a transform the scored prediction, whatever var_name names, has the
+        # value dims of the data (the metrics reject anything else), so the data is
+        # enough to check by against before any fit. Dataset data always has a
+        # transform (checked above).
+        _check_by(data_obj.rename({TIME_DIM: FUTURE_DIM}), by)
     if covariates is None:
         cov_da = null_covariates(as_time_index(data_obj))
     else:
@@ -1025,7 +999,8 @@ def results_to_dataframe(results: list[BacktestResult]):
     One row per window: split points, walltimes, one column per metric, and
     ``train_``-prefixed columns for in-sample metrics when present. For
     results of ``backtest(by=...)``, one row per window and per combination of
-    the ``by`` coordinates (``step`` in place of ``time_future``); a shorter
+    the ``by`` coordinates (``step`` in place of ``time_future``, see
+    :data:`~pymc_forecast.data.STEP_DIM`); a shorter
     final window has fewer step rows, with no padding by missing values, and
     an in-sample value repeats on each step row of its window.
 
@@ -1045,16 +1020,34 @@ def results_to_dataframe(results: list[BacktestResult]):
     """
     import pandas as pd
 
-    if any(
-        isinstance(score, xr.DataArray) for result in results for score in result.metrics.values()
-    ):
-        return pd.concat([result._to_dataframe() for result in results], ignore_index=True)
-    rows = [
-        {
-            **result._split_points(),
-            **result._sample_count_and_walltimes(),
-            **result._score_columns(),
+    frames = []
+    for result in results:
+        scores = {
+            **result.metrics,
+            **{f"train_{name}": score for name, score in result.train_metrics.items()},
         }
-        for result in results
-    ]
-    return pd.DataFrame(rows)
+        # Every metric of a result of backtest(by=...) is a DataArray over the by dims.
+        by_dims = next(
+            (
+                list(score.dims)
+                for score in result.metrics.values()
+                if isinstance(score, xr.DataArray)
+            ),
+            None,
+        )
+        if by_dims is None:
+            frame = pd.DataFrame([scores])
+        else:
+            # A score over fewer dims, such as an in-sample score without step,
+            # repeats on each row it covers.
+            dataset = xr.Dataset(scores).reset_coords(drop=True)
+            frame = dataset.to_dataframe(dim_order=by_dims).reset_index()
+        window = {"t0": result.t0, "t1": result.t1, "t2": result.t2}
+        timing = {
+            "num_samples": result.num_samples,
+            "train_walltime": result.train_walltime,
+            "test_walltime": result.test_walltime,
+        }
+        columns = [*window, *(by_dims or []), *timing, *scores]
+        frames.append(frame.assign(**window, **timing)[columns])
+    return pd.concat(frames, ignore_index=True) if frames else pd.DataFrame()

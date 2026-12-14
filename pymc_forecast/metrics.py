@@ -20,11 +20,14 @@ returns and :func:`evaluate_forecast` take ``by``, a value dim name of a
 labeled prediction or a sequence of them, such as ``by="time_future"`` or
 ``by=["series", "time_future"]``. The prediction and the truth are then split
 at each combination of the ``by`` coordinates and the metric is called on each
-slice, so each score equals the metric on that slice. A metric returns a
-``DataArray`` over the ``by`` dims, in the order given and with the
-prediction's coordinates; :func:`evaluate_forecast` returns a ``Dataset`` with
-one variable per metric, and a user's own ``(pred, truth) -> float`` metric
-works there unchanged.
+slice, so each score equals the metric on that slice. The one exception is
+MASE with labeled training data, which divides the MAE of each slice by the
+scale of the matching part of the training data (see :func:`make_mase`). A
+metric returns a ``DataArray`` over the ``by`` dims, in the order given and
+with the prediction's coordinates. :func:`evaluate_forecast` returns a
+``Dataset`` with one variable per metric: it calls a metric that has a ``by``
+keyword once with ``by``, and splits the data itself for any other metric, so
+a user's own ``(pred, truth) -> float`` metric works there unchanged.
 
 Ported from numpyro_forecast (itself porting ``pyro.ops.stats.crps_empirical``)
 with the JAX kernels replaced by NumPy.
@@ -32,12 +35,12 @@ with the JAX kernels replaced by NumPy.
 
 import inspect
 from collections.abc import Callable, Mapping, Sequence
-from functools import partial, wraps
+from functools import partial
 
 import numpy as np
 import xarray as xr
 
-from pymc_forecast.data import SAMPLE_DIMS, _truth_reordered_to
+from pymc_forecast.data import SAMPLE_DIMS, TIME_DIM, _truth_reordered_to
 
 __all__ = [
     "DEFAULT_METRICS",
@@ -56,9 +59,13 @@ __all__ = [
 _SAMPLE_DIMS = (*SAMPLE_DIMS, "sample")
 """Dim names recognized as sample dimensions of labeled predictions."""
 
-Metric = Callable[..., float]
+Metric = Callable[..., float | xr.DataArray]
 """A metric: ``(pred, truth) -> float`` with the sample axis first (numpy) or
-labeled sample dims (DataArray)."""
+labeled sample dims (DataArray). A metric may also take a keyword ``by`` and
+then return a ``DataArray`` over the ``by`` dims, as the built-in metrics do.
+With ``by``, :func:`evaluate_forecast` calls such a metric once as
+``fn(pred, truth, by=by)``, and splits the data and calls any other metric on
+each slice as ``fn(pred_slice, truth_slice)``."""
 
 
 def _value_dims(pred: xr.DataArray) -> tuple[str, ...]:
@@ -67,12 +74,12 @@ def _value_dims(pred: xr.DataArray) -> tuple[str, ...]:
 
 
 def _coords_on_dims(array: xr.DataArray, dims: Sequence[str]) -> dict[str, xr.DataArray]:
-    """The coordinates of ``array`` that lie on ``dims``: each has dims, and all are in ``dims``."""
-    return {
-        name: coord
-        for name, coord in array.coords.items()
-        if coord.dims and set(coord.dims) <= set(dims)
-    }
+    """The coordinates of ``array`` whose dims are all in ``dims``, scalar coordinates included.
+
+    A scalar coordinate, such as ``series`` after ``pred.sel(series="a")``, has
+    no dims and so is kept, as ``pred.mean(("chain", "draw"))`` keeps it.
+    """
+    return {name: coord for name, coord in array.coords.items() if set(coord.dims) <= set(dims)}
 
 
 def _dim_names(by: str | Sequence[str]) -> tuple[str, ...]:
@@ -145,31 +152,11 @@ def _check_by(pred, by: str | Sequence[str], *, called: str = "prediction") -> t
         raise ValueError(msg)
     value_dims = _value_dims(pred)
     names = _dim_names(by)
-    if not names:
+    if not names or len(set(names)) < len(names) or not set(names) <= set(value_dims):
         msg = (
-            f"by={by!r} is empty; pass None or one or more of the {called}'s "
-            f"value dims {value_dims}"
+            f"by={by!r} must name one or more of the {called}'s value dims {value_dims}, each once"
         )
         raise ValueError(msg)
-    for name in names:
-        if names.count(name) > 1:
-            msg = (
-                f"by names {name!r} more than once; name each of the {called}'s "
-                f"value dims {value_dims} at most once"
-            )
-            raise ValueError(msg)
-        if name in _SAMPLE_DIMS:
-            msg = (
-                f"by names the sample dim {name!r}; scores reduce over the samples, so by "
-                f"can only name the {called}'s value dims {value_dims}"
-            )
-            raise ValueError(msg)
-        if name not in value_dims:
-            msg = (
-                f"by names {name!r}, which is not a dim of the {called}; the "
-                f"{called}'s value dims are {value_dims}"
-            )
-            raise ValueError(msg)
     return names
 
 
@@ -223,31 +210,20 @@ def _score_by(metric: Metric, pred: xr.DataArray, truth, by: tuple[str, ...]) ->
     )
 
 
-def _with_by(metric: Callable[..., float]) -> Metric:
-    """Give a scalar metric ``metric(pred, truth, **params) -> float`` the keyword-only ``by``.
+def _has_by_keyword(metric) -> bool:
+    """Whether ``metric`` takes a keyword ``by``; ``False`` when its signature cannot be read.
 
-    With ``by=None`` the returned metric returns ``metric``'s float. Otherwise
-    it checks ``by`` once and returns the score of each slice from
-    :func:`_score_by`. Its signature is the signature of ``metric`` with
-    ``by`` added last, so the rendered documentation shows ``by`` as
-    keyword-only.
+    ``inspect.signature`` reads through ``functools.partial``, so a built-in
+    metric with bound parameters still counts. ``**kwargs`` alone does not.
     """
-
-    @wraps(metric)
-    def metric_with_by(pred, truth, *, by=None, **params):
-        if by is None:
-            return metric(pred, truth, **params)
-        return _score_by(partial(metric, **params), pred, truth, _check_by(pred, by))
-
-    signature = inspect.signature(metric)
-    by_parameter = inspect.Parameter(
-        "by", inspect.Parameter.KEYWORD_ONLY, default=None, annotation=str | Sequence[str] | None
+    try:
+        parameter = inspect.signature(metric).parameters.get("by")
+    except (TypeError, ValueError):
+        return False
+    return parameter is not None and parameter.kind in (
+        parameter.POSITIONAL_OR_KEYWORD,
+        parameter.KEYWORD_ONLY,
     )
-    metric_with_by.__signature__ = signature.replace(
-        parameters=[*signature.parameters.values(), by_parameter],
-        return_annotation=float | xr.DataArray,
-    )
-    return metric_with_by
 
 
 def crps_empirical(pred, truth) -> np.ndarray:
@@ -302,8 +278,7 @@ def crps_empirical(pred, truth) -> np.ndarray:
     return absolute_error - (diff * weight).sum(axis=0) / float(num_samples) ** 2
 
 
-@_with_by
-def eval_mae(pred, truth) -> float:
+def eval_mae(pred, truth, *, by: str | Sequence[str] | None = None) -> float | xr.DataArray:
     """Mean absolute error of the forecast sample median.
 
     Parameters
@@ -337,12 +312,13 @@ def eval_mae(pred, truth) -> float:
         sample dim (``chain``, ``draw``, ``sample``) or a name that is not a
         dim of ``pred``, or names a dim twice.
     """
+    if by is not None:
+        return _score_by(eval_mae, pred, truth, _check_by(pred, by))
     pred, truth = _as_sample_first(pred, truth)
     return float(np.abs(np.median(pred, axis=0) - truth).mean())
 
 
-@_with_by
-def eval_rmse(pred, truth) -> float:
+def eval_rmse(pred, truth, *, by: str | Sequence[str] | None = None) -> float | xr.DataArray:
     """Root mean squared error of the forecast sample mean.
 
     Parameters
@@ -376,12 +352,13 @@ def eval_rmse(pred, truth) -> float:
         sample dim (``chain``, ``draw``, ``sample``) or a name that is not a
         dim of ``pred``, or names a dim twice.
     """
+    if by is not None:
+        return _score_by(eval_rmse, pred, truth, _check_by(pred, by))
     pred, truth = _as_sample_first(pred, truth)
     return float(np.sqrt(np.square(pred.mean(axis=0) - truth).mean()))
 
 
-@_with_by
-def eval_crps(pred, truth) -> float:
+def eval_crps(pred, truth, *, by: str | Sequence[str] | None = None) -> float | xr.DataArray:
     """Mean empirical CRPS over all data elements (see :func:`crps_empirical`).
 
     Parameters
@@ -416,11 +393,14 @@ def eval_crps(pred, truth) -> float:
         names a sample dim (``chain``, ``draw``, ``sample``) or a name that is
         not a dim of ``pred``, or names a dim twice.
     """
+    if by is not None:
+        return _score_by(eval_crps, pred, truth, _check_by(pred, by))
     return float(crps_empirical(pred, truth).mean())
 
 
-@_with_by
-def eval_coverage(pred, truth, *, alpha: float = 0.9) -> float:
+def eval_coverage(
+    pred, truth, *, alpha: float = 0.9, by: str | Sequence[str] | None = None
+) -> float | xr.DataArray:
     """Empirical coverage of the central ``alpha`` prediction interval.
 
     A well-calibrated forecast has coverage close to ``alpha``. Bind a
@@ -462,6 +442,8 @@ def eval_coverage(pred, truth, *, alpha: float = 0.9) -> float:
         ``sample``) or a name that is not a dim of ``pred``, or
         names a dim twice.
     """
+    if by is not None:
+        return _score_by(partial(eval_coverage, alpha=alpha), pred, truth, _check_by(pred, by))
     if not 0.0 < alpha < 1.0:
         msg = f"alpha must be in (0, 1), got {alpha}"
         raise ValueError(msg)
@@ -472,8 +454,9 @@ def eval_coverage(pred, truth, *, alpha: float = 0.9) -> float:
     return float(((truth >= lo) & (truth <= hi)).mean())
 
 
-@_with_by
-def eval_pinball(pred, truth, *, quantile: float = 0.5) -> float:
+def eval_pinball(
+    pred, truth, *, quantile: float = 0.5, by: str | Sequence[str] | None = None
+) -> float | xr.DataArray:
     """Mean pinball (quantile) loss of the forecast ``quantile``.
 
     At ``quantile=0.5`` this is half the mean absolute error.
@@ -513,6 +496,8 @@ def eval_pinball(pred, truth, *, quantile: float = 0.5) -> float:
         ``sample``) or a name that is not a dim of ``pred``, or
         names a dim twice.
     """
+    if by is not None:
+        return _score_by(partial(eval_pinball, quantile=quantile), pred, truth, _check_by(pred, by))
     if not 0.0 < quantile < 1.0:
         msg = f"quantile must be in (0, 1), got {quantile}"
         raise ValueError(msg)
@@ -522,8 +507,9 @@ def eval_pinball(pred, truth, *, quantile: float = 0.5) -> float:
     return float(np.maximum(quantile * diff, (quantile - 1.0) * diff).mean())
 
 
-@_with_by
-def eval_interval_score(pred, truth, *, alpha: float = 0.9) -> float:
+def eval_interval_score(
+    pred, truth, *, alpha: float = 0.9, by: str | Sequence[str] | None = None
+) -> float | xr.DataArray:
     """Mean Winkler interval score of the central ``alpha`` interval.
 
     Rewards narrow intervals, penalizes truth falling outside; lower is better.
@@ -564,6 +550,10 @@ def eval_interval_score(pred, truth, *, alpha: float = 0.9) -> float:
         ``sample``) or a name that is not a dim of ``pred``, or
         names a dim twice.
     """
+    if by is not None:
+        return _score_by(
+            partial(eval_interval_score, alpha=alpha), pred, truth, _check_by(pred, by)
+        )
     if not 0.0 < alpha < 1.0:
         msg = f"alpha must be in (0, 1), got {alpha}"
         raise ValueError(msg)
@@ -658,14 +648,63 @@ def eval_log_score(forecast_logp, *, by: str | Sequence[str] | None = None) -> f
     return float(log_mean_density.mean())
 
 
+def _scale_matched_to(scale: xr.DataArray, mae: xr.DataArray) -> xr.Variable:
+    """The MASE ``scale`` of each slice, matched to the scores ``mae`` of the slices.
+
+    Every dim of ``scale`` is a dim of ``mae``. Labels are matched in the order
+    of ``mae``; on a dim without coordinates on either side, the sizes must
+    match and the match is by position. The result has no coordinates, so
+    ``mae`` divided by it keeps the coordinates of ``mae``. A zero scale (a
+    constant training series) becomes NaN, so its score is missing.
+    """
+    for dim in scale.dims:
+        if dim not in scale.coords or dim not in mae.coords:
+            if scale.sizes[dim] != mae.sizes[dim]:
+                msg = (
+                    f"MASE by {dim!r}: the training data has {scale.sizes[dim]} elements "
+                    f"along {dim!r} and the scores have {mae.sizes[dim]}"
+                )
+                raise ValueError(msg)
+            continue
+        scale_index, mae_index = scale.get_index(dim), mae.get_index(dim)
+        if scale_index.equals(mae_index):
+            continue
+        same_labels = (
+            scale_index.is_unique
+            and mae_index.is_unique
+            and len(scale_index) == len(mae_index)
+            and (scale_index.get_indexer(mae_index) >= 0).all()
+        )
+        if not same_labels:
+            msg = (
+                f"MASE by {dim!r}: the training data and the prediction have different "
+                f"labels along {dim!r}, so each slice has no scale of its own"
+            )
+            raise ValueError(msg)
+        scale = scale.isel({dim: scale_index.get_indexer(mae_index)})
+    values = scale.values
+    return xr.Variable(scale.dims, np.where(values == 0.0, np.nan, values))
+
+
 def make_mase(train_data, *, seasonality: int = 1) -> Metric:
     """Build a Mean Absolute Scaled Error metric scaled by ``train_data``.
 
     MASE divides the forecast MAE (sample-median point estimate) by the
     in-sample MAE of the seasonal-naive forecast on ``train_data``. The scale
     is computed once at factory time as a single scalar pooled over every
-    element of ``train_data`` (not per series). Lag differences are accumulated
-    in float64 so integer and low-precision training data do not wrap.
+    element of ``train_data``. Lag differences are accumulated in float64 so
+    integer and low-precision training data do not wrap.
+
+    With ``by`` and a labeled ``train_data``, the MAE of each slice is divided
+    by a scale of its own instead: the mean of the seasonal-naive absolute
+    errors over ``time`` and over every other dim of ``train_data`` that the
+    ``by`` result does not have. ``by="series"`` therefore divides each
+    series' MAE by that series' own scale, which makes the scores free of
+    each series' units, and ``by="time_future"`` divides by the pooled scale.
+    The scale of each slice is matched to it by label, or by position on a
+    dim without coordinates. A series whose own scale is zero (a constant
+    training series) gets a missing value (NaN). With ``by`` and NumPy
+    ``train_data``, the MAE of every slice is divided by the pooled scale.
 
     Parameters
     ----------
@@ -678,38 +717,42 @@ def make_mase(train_data, *, seasonality: int = 1) -> Metric:
     Returns
     -------
     callable
-        A metric ``mase(pred, truth, *, by=None) -> float`` equal to
-        :func:`eval_mae` divided by the training scale; it accepts the same
-        ``pred``/``truth``/``by`` inputs and raises the same errors as
-        :func:`eval_mae`. With ``by`` it returns a DataArray of the score of
-        each slice: the MAE of each slice divided by the same pooled scale. The scale
-        is exposed as ``mase.scale``.
+        A metric ``mase(pred, truth, *, by=None) -> float | DataArray``
+        equal to :func:`eval_mae` divided by the training scale; it accepts
+        the same ``pred``/``truth``/``by`` inputs and raises the same errors
+        as :func:`eval_mae`. With ``by`` it returns a DataArray over the
+        ``by`` dims, in the order given and with the prediction's
+        coordinates. The pooled scale is exposed as ``mase.scale``. With
+        ``by`` and a labeled ``train_data``, the metric also raises
+        ``ValueError`` naming the dim when ``train_data`` and the prediction
+        have different labels along a dim they share, or different sizes
+        along one without coordinates.
 
     Raises
     ------
     ValueError
         If ``seasonality < 1``, ``train_data`` is not longer than
-        ``seasonality`` along time, or the seasonal-naive scale is zero
-        (constant training series) or not finite (NaN or infinity in
+        ``seasonality`` along time, or the pooled seasonal-naive scale is zero
+        (constant training data) or not finite (NaN or infinity in
         ``train_data``).
     """
     if seasonality < 1:
         msg = f"seasonality must be >= 1, got {seasonality}"
         raise ValueError(msg)
-    if isinstance(train_data, xr.DataArray):
-        train_data = train_data.transpose("time", ...).values
-    train_data = np.asarray(train_data)
-    if train_data.shape[0] <= seasonality:
+    labeled = train_data.transpose(TIME_DIM, ...) if isinstance(train_data, xr.DataArray) else None
+    train_values = np.asarray(train_data if labeled is None else labeled.values)
+    if train_values.shape[0] <= seasonality:
         msg = (
             "train_data must be longer than seasonality along time "
-            f"(got length {train_data.shape[0]}, seasonality {seasonality})"
+            f"(got length {train_values.shape[0]}, seasonality {seasonality})"
         )
         raise ValueError(msg)
     # Integer counts and low-precision series wrap in the training dtype
     # (uint8 subtraction, abs of the int16 minimum). Accumulate in float64,
     # matching crps_empirical. copy=False leaves float64 input bitwise unchanged.
-    lagged = train_data.astype(np.float64, copy=False)
-    scale = float(np.abs(lagged[seasonality:] - lagged[:-seasonality]).mean())
+    lagged = train_values.astype(np.float64, copy=False)
+    absolute_errors = np.abs(lagged[seasonality:] - lagged[:-seasonality])
+    scale = float(absolute_errors.mean())
     if not np.isfinite(scale):
         msg = (
             "seasonal-naive scale is not finite (NaN or inf in train_data); MASE is "
@@ -722,10 +765,31 @@ def make_mase(train_data, *, seasonality: int = 1) -> Metric:
             "undefined. Use a different metric or seasonality."
         )
         raise ValueError(msg)
+    # Labeled training data keeps its seasonal-naive errors on their dims, so that a
+    # score by series can be divided by the scale of each series.
+    naive_errors = None
+    if labeled is not None:
+        naive_errors = xr.DataArray(
+            absolute_errors,
+            dims=labeled.dims,
+            coords={
+                dim: labeled[dim].values
+                for dim in labeled.dims
+                if dim != TIME_DIM and dim in labeled.coords
+            },
+        )
 
-    @_with_by
-    def mase(pred, truth) -> float:
-        return eval_mae(pred, truth) / scale
+    def mase(pred, truth, *, by: str | Sequence[str] | None = None) -> float | xr.DataArray:
+        mae = eval_mae(pred, truth, by=by)
+        if by is None or naive_errors is None:
+            return mae / scale
+        pooled_dims = [dim for dim in naive_errors.dims if dim == TIME_DIM or dim not in mae.dims]
+        if len(pooled_dims) == naive_errors.ndim:
+            # Every dim is pooled: the stored float is that scale, bit for bit, where
+            # a mean over the DataArray could differ in the last bits.
+            return mae / scale
+        slice_scale = naive_errors.mean(pooled_dims, skipna=False)
+        return mae / _scale_matched_to(slice_scale, mae)
 
     mase.scale = scale
     return mase
@@ -762,10 +826,15 @@ def evaluate_forecast(
         ``functools.partial``.
     by : str or sequence of str, optional
         Value dims of a labeled ``pred`` to keep. ``None`` (the default)
-        scores the whole forecast. Otherwise ``pred`` and ``truth`` are split
-        at each combination of the ``by`` coordinates and every metric is
-        called on each slice as ``fn(pred_slice, truth_slice)``, so a metric
-        needs no ``by`` parameter of its own.
+        scores the whole forecast. Otherwise a metric whose signature has a
+        ``by`` keyword, as every built-in metric's does (also through
+        ``functools.partial``), is called once as ``fn(pred, truth, by=by)``.
+        Any other metric is called on each slice as
+        ``fn(pred_slice, truth_slice)``, where ``pred`` and ``truth`` are split
+        at each combination of the ``by`` coordinates, so a metric needs no
+        ``by`` parameter of its own. Through its ``by`` keyword, the metric
+        :func:`make_mase` returns divides each slice by its own training scale
+        when the training data is labeled.
 
     Returns
     -------
@@ -785,7 +854,12 @@ def evaluate_forecast(
         ``pred``, or names a dim twice.
     """
     metrics = DEFAULT_METRICS if metrics is None else metrics
-    if by is not None:
-        by = _check_by(pred, by)
-        return xr.Dataset({name: _score_by(fn, pred, truth, by) for name, fn in metrics.items()})
-    return {name: float(fn(pred, truth)) for name, fn in metrics.items()}
+    if by is None:
+        return {name: float(fn(pred, truth)) for name, fn in metrics.items()}
+    by = _check_by(pred, by)
+    return xr.Dataset(
+        {
+            name: fn(pred, truth, by=by) if _has_by_keyword(fn) else _score_by(fn, pred, truth, by)
+            for name, fn in metrics.items()
+        }
+    )

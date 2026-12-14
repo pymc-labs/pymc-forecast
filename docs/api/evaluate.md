@@ -12,17 +12,18 @@ results = backtest(data, covariates, model_fn, by=["time_future", "series"])
 results_to_dataframe(results)  # one row per window and per combination of by coords
 ```
 
-A **step** is the position of a forecast time point counted from the end of the
-training data: step 1 is the first time point after it. Each window scores its
-prediction on `time_future` with its dates, then renames the scores'
-`time_future` dim to `step` (`STEP_DIM`), with integer coordinates from 1.
-Step 3 therefore means the same thing in every window, so scores line up across
-windows whose dates differ. A metric of your own receives `time_future` with
-real dates, never `step`, and kept predictions keep their dates. Nothing is
-renamed unless `by` names `time_future`.
+Each window scores its prediction on `time_future` with its dates, then renames
+the scores' `time_future` dim to `step` (`STEP_DIM`), with integer coordinates
+from 1. The [prediction output schema](../schema.md) defines a step, including
+what a `transform` that drops or aggregates time points does to it. A metric of
+your own receives `time_future` with real dates, never `step`, and kept
+predictions keep their dates. Nothing is renamed unless `by` names
+`time_future`.
 
-With a `transform`, `by` is checked against the dims of the prediction that
-`transform` returns. In-sample scores (`eval_train=True`) use `by` without
+Without a `transform`, `by` is checked against the dims of the data, with
+`time_future` in place of `time`, before any fit. With a `transform`, `by` is
+checked against the dims of the prediction that `transform` returns, when the
+first window is scored. In-sample scores (`eval_train=True`) use `by` without
 `time_future`, since in-sample draws have no forecast steps, and are floats when
 nothing remains.
 
