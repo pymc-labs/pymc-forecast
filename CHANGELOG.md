@@ -10,8 +10,9 @@ breaking change, made only in a minor release and called out here.
 
 - `backtest` takes a keyword-only `by`, with the same names as
   `evaluate_forecast`. With `by` each value in a result's `metrics` is a
-  `DataArray` over the `by` dims. Each window applies `transform`, checks `by`
-  against the dims of the prediction it returns, scores on `time_future` with
+  `DataArray` over the `by` dims. Without a `transform`, `by` is checked
+  against the dims of the data before any fit; with one, against the dims of
+  the prediction `transform` returns. Each window scores on `time_future` with
   its dates, then renames the scores' `time_future` dim to `step`, with
   integer coordinates from 1, where step 1 is the first time point after the
   training data. The name `step` is public API: the new constant `STEP_DIM`

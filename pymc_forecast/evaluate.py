@@ -39,6 +39,7 @@ from pymc_forecast.metrics import (
     _SAMPLE_DIMS,
     DEFAULT_METRICS,
     Metric,
+    _check_by,
     _dim_names,
     evaluate_forecast,
 )
@@ -707,10 +708,12 @@ def backtest(
         Value dims of the (transformed) prediction to keep in each window's
         scores, as in :func:`~pymc_forecast.metrics.evaluate_forecast`, such
         as ``"time_future"``, ``"series"`` or ``["time_future", "series"]``.
-        ``None`` (the default) gives one ``float`` per metric. Each window
-        applies ``transform``, checks ``by`` against the dims of the
-        prediction it returns, scores on ``time_future`` with its dates, and
-        then renames the scores' ``time_future`` dim to ``step``
+        ``None`` (the default) gives one ``float`` per metric. Without a
+        ``transform``, ``by`` is checked against the dims of ``data``, with
+        ``time_future`` in place of ``time``, before any fit. With one, each
+        window applies ``transform`` and checks ``by`` against the dims of the
+        prediction it returns. Each window scores on ``time_future`` with its
+        dates, and then renames the scores' ``time_future`` dim to ``step``
         (:data:`~pymc_forecast.data.STEP_DIM`), with integer coordinates from
         1: step 1 is the first time point after the training data, so step 3
         means the same thing in every window. A metric of
@@ -748,11 +751,13 @@ def backtest(
         than ``"forecast"``; ``in_sample_fn`` is given without
         ``forecast_fn`` or without ``eval_train``; ``eval_train`` is set with
         ``forecast_fn`` and no ``in_sample_fn``, or with a ``var_name`` other
-        than ``"forecast"``; or ``data`` is a ``Dataset`` and ``transform`` is
-        not given. After a closure call, if its draws have no sample dim.
-        When a window is scored, if ``by`` is empty or names a sample dim or
-        a name that is not a dim of the (transformed) prediction, or names a
-        dim twice.
+        than ``"forecast"``; ``data`` is a ``Dataset`` and ``transform`` is
+        not given; or, without a ``transform``, ``by`` is empty, names a dim
+        twice, or names a sample dim or anything else that is not a dim of
+        ``data`` (with ``time_future`` in place of ``time``), such as
+        ``"step"``. After a closure call, if its draws have no sample dim.
+        With a ``transform``, the same checks of ``by`` against the dims of
+        the transformed prediction, when the first window is scored.
     TypeError
         Before any fit, if ``data`` is a ``Dataset`` and ``forecast_fn`` is
         not given, or ``batch_size`` is set and a method of ``forecaster_cls``
@@ -778,6 +783,12 @@ def backtest(
         eval_train=eval_train,
     )
     data_obj = _as_backtest_data(data)
+    if by is not None and transform is None:
+        # Without a transform the scored prediction, whatever var_name names, has the
+        # value dims of the data (the metrics reject anything else), so the data is
+        # enough to check by against before any fit. Dataset data always has a
+        # transform (checked above).
+        _check_by(data_obj.rename({TIME_DIM: FUTURE_DIM}), by)
     if covariates is None:
         cov_da = null_covariates(as_time_index(data_obj))
     else:

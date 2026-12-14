@@ -21,8 +21,10 @@ windows whose dates differ. A metric of your own receives `time_future` with
 real dates, never `step`, and kept predictions keep their dates. Nothing is
 renamed unless `by` names `time_future`.
 
-With a `transform`, `by` is checked against the dims of the prediction that
-`transform` returns. In-sample scores (`eval_train=True`) use `by` without
+Without a `transform`, `by` is checked against the dims of the data, with
+`time_future` in place of `time`, before any fit. With a `transform`, `by` is
+checked against the dims of the prediction that `transform` returns, when the
+first window is scored. In-sample scores (`eval_train=True`) use `by` without
 `time_future`, since in-sample draws have no forecast steps, and are floats when
 nothing remains.
 
