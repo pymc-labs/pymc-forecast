@@ -8,6 +8,11 @@ breaking change, made only in a minor release and called out here.
 
 ## Unreleased
 
+- A new example notebook, `docs/examples/forecast_scores.ipynb`, shows the case each
+  score is designed for: MAE against RMSE, CRPS, coverage and the interval score, the
+  pinball loss, MASE, the log score, PIT values, and scores by step in a backtest. It is
+  in the examples gallery, and CI runs it with the other notebooks
+  ([#102](https://github.com/pymc-labs/pymc-forecast/issues/102)).
 - `BacktestResult` gains a `truth` field, kept only when
   `keep_predictions=True` and `None` otherwise: the truth the window's
   `prediction` was scored against, after `transform`, on `time_future` with
