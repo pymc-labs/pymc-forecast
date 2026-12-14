@@ -29,9 +29,8 @@ Ported from numpyro_forecast (itself porting ``pyro.ops.stats.crps_empirical``)
 with the JAX kernels replaced by NumPy.
 """
 
-import inspect
 from collections.abc import Callable, Mapping, Sequence
-from functools import partial, wraps
+from functools import partial
 
 import numpy as np
 import xarray as xr
@@ -180,33 +179,6 @@ def _score_by(metric: Metric, pred: xr.DataArray, truth, by: tuple[str, ...]) ->
     return xr.DataArray(scores, dims=by, coords=_coords_on_dims(pred, by))
 
 
-def _with_by(metric: Callable[..., float]) -> Metric:
-    """Give a scalar metric ``metric(pred, truth, **params) -> float`` the keyword-only ``by``.
-
-    With ``by=None`` the returned metric returns ``metric``'s float. Otherwise
-    it checks ``by`` once and returns the score of each slice from
-    :func:`_score_by`. Its signature is the signature of ``metric`` with
-    ``by`` added last, so the rendered documentation shows ``by`` as
-    keyword-only.
-    """
-
-    @wraps(metric)
-    def metric_with_by(pred, truth, *, by=None, **params):
-        if by is None:
-            return metric(pred, truth, **params)
-        return _score_by(partial(metric, **params), pred, truth, _check_by(pred, by))
-
-    signature = inspect.signature(metric)
-    by_parameter = inspect.Parameter(
-        "by", inspect.Parameter.KEYWORD_ONLY, default=None, annotation=str | Sequence[str] | None
-    )
-    metric_with_by.__signature__ = signature.replace(
-        parameters=[*signature.parameters.values(), by_parameter],
-        return_annotation=float | xr.DataArray,
-    )
-    return metric_with_by
-
-
 def crps_empirical(pred, truth) -> np.ndarray:
     r"""Elementwise empirical Continuous Ranked Probability Score.
 
@@ -259,8 +231,7 @@ def crps_empirical(pred, truth) -> np.ndarray:
     return absolute_error - (diff * weight).sum(axis=0) / float(num_samples) ** 2
 
 
-@_with_by
-def eval_mae(pred, truth) -> float:
+def eval_mae(pred, truth, *, by: str | Sequence[str] | None = None) -> float | xr.DataArray:
     """Mean absolute error of the forecast sample median.
 
     Parameters
@@ -294,12 +265,13 @@ def eval_mae(pred, truth) -> float:
         sample dim (``chain``, ``draw``, ``sample``) or a name that is not a
         dim of ``pred``, or names a dim twice.
     """
+    if by is not None:
+        return _score_by(eval_mae, pred, truth, _check_by(pred, by))
     pred, truth = _as_sample_first(pred, truth)
     return float(np.abs(np.median(pred, axis=0) - truth).mean())
 
 
-@_with_by
-def eval_rmse(pred, truth) -> float:
+def eval_rmse(pred, truth, *, by: str | Sequence[str] | None = None) -> float | xr.DataArray:
     """Root mean squared error of the forecast sample mean.
 
     Parameters
@@ -333,12 +305,13 @@ def eval_rmse(pred, truth) -> float:
         sample dim (``chain``, ``draw``, ``sample``) or a name that is not a
         dim of ``pred``, or names a dim twice.
     """
+    if by is not None:
+        return _score_by(eval_rmse, pred, truth, _check_by(pred, by))
     pred, truth = _as_sample_first(pred, truth)
     return float(np.sqrt(np.square(pred.mean(axis=0) - truth).mean()))
 
 
-@_with_by
-def eval_crps(pred, truth) -> float:
+def eval_crps(pred, truth, *, by: str | Sequence[str] | None = None) -> float | xr.DataArray:
     """Mean empirical CRPS over all data elements (see :func:`crps_empirical`).
 
     Parameters
@@ -373,11 +346,14 @@ def eval_crps(pred, truth) -> float:
         names a sample dim (``chain``, ``draw``, ``sample``) or a name that is
         not a dim of ``pred``, or names a dim twice.
     """
+    if by is not None:
+        return _score_by(eval_crps, pred, truth, _check_by(pred, by))
     return float(crps_empirical(pred, truth).mean())
 
 
-@_with_by
-def eval_coverage(pred, truth, *, alpha: float = 0.9) -> float:
+def eval_coverage(
+    pred, truth, *, alpha: float = 0.9, by: str | Sequence[str] | None = None
+) -> float | xr.DataArray:
     """Empirical coverage of the central ``alpha`` prediction interval.
 
     A well-calibrated forecast has coverage close to ``alpha``. Bind a
@@ -419,6 +395,8 @@ def eval_coverage(pred, truth, *, alpha: float = 0.9) -> float:
         ``sample``) or a name that is not a dim of ``pred``, or
         names a dim twice.
     """
+    if by is not None:
+        return _score_by(partial(eval_coverage, alpha=alpha), pred, truth, _check_by(pred, by))
     if not 0.0 < alpha < 1.0:
         msg = f"alpha must be in (0, 1), got {alpha}"
         raise ValueError(msg)
@@ -429,8 +407,9 @@ def eval_coverage(pred, truth, *, alpha: float = 0.9) -> float:
     return float(((truth >= lo) & (truth <= hi)).mean())
 
 
-@_with_by
-def eval_pinball(pred, truth, *, quantile: float = 0.5) -> float:
+def eval_pinball(
+    pred, truth, *, quantile: float = 0.5, by: str | Sequence[str] | None = None
+) -> float | xr.DataArray:
     """Mean pinball (quantile) loss of the forecast ``quantile``.
 
     At ``quantile=0.5`` this is half the mean absolute error.
@@ -470,6 +449,8 @@ def eval_pinball(pred, truth, *, quantile: float = 0.5) -> float:
         ``sample``) or a name that is not a dim of ``pred``, or
         names a dim twice.
     """
+    if by is not None:
+        return _score_by(partial(eval_pinball, quantile=quantile), pred, truth, _check_by(pred, by))
     if not 0.0 < quantile < 1.0:
         msg = f"quantile must be in (0, 1), got {quantile}"
         raise ValueError(msg)
@@ -479,8 +460,9 @@ def eval_pinball(pred, truth, *, quantile: float = 0.5) -> float:
     return float(np.maximum(quantile * diff, (quantile - 1.0) * diff).mean())
 
 
-@_with_by
-def eval_interval_score(pred, truth, *, alpha: float = 0.9) -> float:
+def eval_interval_score(
+    pred, truth, *, alpha: float = 0.9, by: str | Sequence[str] | None = None
+) -> float | xr.DataArray:
     """Mean Winkler interval score of the central ``alpha`` interval.
 
     Rewards narrow intervals, penalizes truth falling outside; lower is better.
@@ -521,6 +503,10 @@ def eval_interval_score(pred, truth, *, alpha: float = 0.9) -> float:
         ``sample``) or a name that is not a dim of ``pred``, or
         names a dim twice.
     """
+    if by is not None:
+        return _score_by(
+            partial(eval_interval_score, alpha=alpha), pred, truth, _check_by(pred, by)
+        )
     if not 0.0 < alpha < 1.0:
         msg = f"alpha must be in (0, 1), got {alpha}"
         raise ValueError(msg)
@@ -599,9 +585,8 @@ def make_mase(train_data, *, seasonality: int = 1) -> Metric:
         )
         raise ValueError(msg)
 
-    @_with_by
-    def mase(pred, truth) -> float:
-        return eval_mae(pred, truth) / scale
+    def mase(pred, truth, *, by: str | Sequence[str] | None = None) -> float | xr.DataArray:
+        return eval_mae(pred, truth, by=by) / scale
 
     mase.scale = scale
     return mase
