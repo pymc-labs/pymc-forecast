@@ -160,25 +160,6 @@ def _check_by(pred, by: str | Sequence[str], *, called: str = "prediction") -> t
     return names
 
 
-def _score_each_slice(
-    score_slice: Callable[[dict[str, int]], float], array: xr.DataArray, by: tuple[str, ...]
-) -> xr.DataArray:
-    """``score_slice(position)`` at each combination of the ``by`` coordinates of ``array``.
-
-    ``by`` is the tuple of value dims that :func:`_check_by` returns, and
-    ``position`` maps each ``by`` dim to the index of one slice on it. The
-    result has the ``by`` dims in the order given and the coordinates of
-    ``array`` on them.
-    """
-    shape = tuple(array.sizes[dim] for dim in by)
-    scores = np.empty(shape, dtype=np.float64)
-    # shortcut: one Python metric call per slice (~0.2 ms each), so by over ~100k slices
-    # takes minutes per window; vectorise the built-in metrics when a wide panel needs it.
-    for index in np.ndindex(shape):
-        scores[index] = float(score_slice(dict(zip(by, index, strict=True))))
-    return xr.DataArray(scores, dims=by, coords=_coords_on_dims(array, by))
-
-
 def _score_by(metric: Metric, pred: xr.DataArray, truth, by: tuple[str, ...]) -> xr.DataArray:
     """Score ``(pred, truth)`` with a scalar ``metric`` at each combination of ``by``.
 
@@ -205,9 +186,14 @@ def _score_by(metric: Metric, pred: xr.DataArray, truth, by: tuple[str, ...]) ->
         def truth_slice(position):
             return truth_np[tuple(position.get(dim, slice(None)) for dim in value_dims)]
 
-    return _score_each_slice(
-        lambda position: metric(pred.isel(position), truth_slice(position)), pred, by
-    )
+    shape = tuple(pred.sizes[dim] for dim in by)
+    scores = np.empty(shape, dtype=np.float64)
+    # shortcut: one Python metric call per slice (~0.2 ms each), so by over ~100k slices
+    # takes minutes per window; vectorise the built-in metrics when a wide panel needs it.
+    for index in np.ndindex(shape):
+        position = dict(zip(by, index, strict=True))
+        scores[index] = float(metric(pred.isel(position), truth_slice(position)))
+    return xr.DataArray(scores, dims=by, coords=_coords_on_dims(pred, by))
 
 
 def _has_by_keyword(metric) -> bool:
@@ -593,9 +579,9 @@ def eval_log_score(forecast_logp, *, by: str | Sequence[str] | None = None) -> f
         an array with the sample axis first.
     by : str or sequence of str, optional
         Value dims of a labeled ``forecast_logp`` to keep. ``None`` (the
-        default) averages over every element. Otherwise ``forecast_logp`` is
-        split at each combination of the ``by`` coordinates and each slice is
-        scored on its own.
+        default) averages over every element. Otherwise the score at each
+        combination of the ``by`` coordinates is the log score of that slice
+        of ``forecast_logp`` alone: the mean over the other value dims only.
 
     Returns
     -------
@@ -604,7 +590,9 @@ def eval_log_score(forecast_logp, *, by: str | Sequence[str] | None = None) -> f
         the ``by`` dims, in the order given and with the coordinates of
         ``forecast_logp``, holding the score of each slice. A missing value
         in ``forecast_logp`` gives a missing score for every slice that holds
-        it.
+        it. An element whose log density is minus infinity under every
+        sample, a truth to which the model gives no density, gives a score of
+        minus infinity for every slice that holds it and no missing value.
 
     Raises
     ------
@@ -630,9 +618,6 @@ def eval_log_score(forecast_logp, *, by: str | Sequence[str] | None = None) -> f
     """
     if by is not None:
         by = _check_by(forecast_logp, by, called="forecast_logp")
-        return _score_each_slice(
-            lambda position: eval_log_score(forecast_logp.isel(position)), forecast_logp, by
-        )
     values = _flatten_samples(forecast_logp, "forecast_logp")
     if values.ndim < 1 or values.shape[0] == 0:
         msg = (
@@ -645,7 +630,16 @@ def eval_log_score(forecast_logp, *, by: str | Sequence[str] | None = None) -> f
     shift = np.where(np.isfinite(peak), peak, 0.0)
     with np.errstate(divide="ignore"):
         log_mean_density = shift + np.log(np.exp(values - shift).mean(axis=0))
-    return float(log_mean_density.mean())
+    if by is None:
+        return float(log_mean_density.mean())
+    # The score of a slice is the mean of its elements, so one mean over the dims
+    # that by does not keep scores every slice; skipna=False keeps a missing value.
+    value_dims = _value_dims(forecast_logp)
+    elementwise = xr.DataArray(
+        log_mean_density, dims=value_dims, coords=_coords_on_dims(forecast_logp, value_dims)
+    )
+    averaged_dims = [dim for dim in value_dims if dim not in by]
+    return elementwise.mean(averaged_dims, skipna=False).transpose(*by)
 
 
 def _scale_matched_to(scale: xr.DataArray, mae: xr.DataArray) -> xr.Variable:

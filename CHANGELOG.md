@@ -49,7 +49,8 @@ breaking change, made only in a minor release and called out here.
   `DataArray` over the `by` dims with `by`, which raises the same errors as
   on the other metrics. The score is not negated: higher is better. NumPy
   input takes the sample axis first, and a missing value in `forecast_logp`
-  gives a missing score. Its docstring lists the caveats of the score: few
+  gives a missing score. A log density of minus infinity under every sample
+  gives a score of minus infinity. Its docstring lists the caveats of the score: few
   samples, latents on the forecast horizon, and hurdle models
   ([#102](https://github.com/pymc-labs/pymc-forecast/issues/102)).
 - `forecast` and the `forecast` method of `Forecaster`, `HMCForecaster` and

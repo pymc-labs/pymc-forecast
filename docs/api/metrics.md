@@ -58,7 +58,8 @@ eval_log_score(forecast_logp, by="time_future")  # DataArray over time_future
 
 `by` works as on the other metrics and raises the same errors. NumPy input
 takes the sample axis first; `by` needs a labeled `forecast_logp`. A missing
-value in `forecast_logp` gives a missing score. The warnings in the
+value in `forecast_logp` gives a missing score, and a log density of minus
+infinity under every sample gives a score of minus infinity. The warnings in the
 `eval_log_score` docstring below say when the score is noisy or not
 comparable: few samples, latents on the forecast horizon, and hurdle models.
 

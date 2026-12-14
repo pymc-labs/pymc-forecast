@@ -571,6 +571,21 @@ class TestLogScore:
         by_series = eval_log_score(forecast_logp, by="series")
         assert np.isnan(by_series.sel(series="b").item())
         assert np.isfinite(by_series.sel(series=["a", "c"]).values).all()
+        by_element = eval_log_score(forecast_logp, by=["time_future", "series"])
+        assert int(np.isnan(by_element).sum()) == 1
+        assert np.isnan(by_element.sel(series="b").isel(time_future=2).item())
+
+    def test_zero_density_under_every_sample_gives_minus_infinity(self, panel):
+        pred, truth = panel
+        forecast_logp = normal_logpdf(truth, pred)
+        forecast_logp[{"time_future": 1, "series": 2}] = -np.inf  # every sample of series c
+        assert eval_log_score(forecast_logp) == -np.inf
+        by_series = eval_log_score(forecast_logp, by="series")
+        assert by_series.sel(series="c").item() == -np.inf
+        assert np.isfinite(by_series.sel(series=["a", "b"]).values).all()
+        by_element = eval_log_score(forecast_logp, by=["time_future", "series"])
+        assert int(np.isneginf(by_element).sum()) == 1
+        assert not np.isnan(by_element).any()
 
     def test_input_without_samples_rejected(self):
         # Without the check, each element would be read as one sample.
