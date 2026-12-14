@@ -217,6 +217,33 @@ class TestLabeledInputs:
         with pytest.raises(ValueError, match=r"coordinates|sizes"):
             eval_mae(pred, truth)
 
+    def test_label_mismatch_on_a_long_axis_names_only_the_labels_at_fault(self):
+        dates = pd.date_range("2020-01-01", periods=2_000, freq="D")
+        pred = xr.DataArray(
+            np.zeros((3, 2_000)), dims=("draw", "time_future"), coords={"time_future": dates}
+        )
+        shifted = dates.delete(1_000).append(pd.DatetimeIndex(["2030-01-01"]))
+        truth = xr.DataArray(np.zeros(2_000), dims="time_future", coords={"time_future": shifted})
+        with pytest.raises(ValueError, match="must match along 'time_future'") as error:
+            eval_mae(pred, truth)
+        message = str(error.value)
+        assert len(message) < 400
+        assert "2022-09-27" in message  # dates[1_000], missing from the truth
+        assert "2030-01-01" in message  # in the truth only
+
+    def test_many_missing_labels_are_cut_to_five(self):
+        pred = xr.DataArray(
+            np.zeros((3, 20)),
+            dims=("draw", "time_future"),
+            coords={"time_future": np.arange(20)},
+        )
+        truth = xr.DataArray(
+            np.zeros(20), dims="time_future", coords={"time_future": np.arange(100, 120)}
+        )
+        with pytest.raises(ValueError, match=r"\[0, 1, 2, 3, 4\] and 15 more") as error:
+            eval_mae(pred, truth)
+        assert "[100, 101, 102, 103, 104] and 15 more" in str(error.value)
+
     def test_duplicate_prediction_coordinates_rejected(self):
         pred = xr.DataArray(
             np.zeros((3, 2)), dims=("draw", "time_future"), coords={"time_future": [10, 10]}
