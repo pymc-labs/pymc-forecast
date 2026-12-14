@@ -135,31 +135,12 @@ def _check_by(pred, by: str | Sequence[str]) -> tuple[str, ...]:
         raise ValueError(msg)
     value_dims = _value_dims(pred)
     names = _dim_names(by)
-    if not names:
+    if not names or len(set(names)) < len(names) or not set(names) <= set(value_dims):
         msg = (
-            f"by={by!r} is empty; pass None or one or more of the prediction's "
-            f"value dims {value_dims}"
+            f"by={by!r} must name one or more of the prediction's value dims "
+            f"{value_dims}, each once"
         )
         raise ValueError(msg)
-    for name in names:
-        if names.count(name) > 1:
-            msg = (
-                f"by names {name!r} more than once; name each of the prediction's "
-                f"value dims {value_dims} at most once"
-            )
-            raise ValueError(msg)
-        if name in _SAMPLE_DIMS:
-            msg = (
-                f"by names the sample dim {name!r}; scores reduce over the samples, so by "
-                f"can only name the prediction's value dims {value_dims}"
-            )
-            raise ValueError(msg)
-        if name not in value_dims:
-            msg = (
-                f"by names {name!r}, which is not a dim of the prediction; the "
-                f"prediction's value dims are {value_dims}"
-            )
-            raise ValueError(msg)
     return names
 
 

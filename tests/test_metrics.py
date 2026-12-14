@@ -1,3 +1,4 @@
+import re
 from functools import partial
 
 import numpy as np
@@ -385,21 +386,14 @@ class TestScoresByDims:
                 assert result[name].sel(series=label).item() == pytest.approx(expected)
 
     @pytest.mark.parametrize(
-        ("by", "offending"),
-        [
-            ("draw", "sample dim 'draw'"),
-            (["series", "region"], "'region'"),
-            ([], r"\[\]"),
-            (["series", "series"], "'series' more than once"),
-        ],
+        "by",
+        ["draw", ["series", "region"], [], ["series", "series"]],
         ids=["sample_dim", "unknown_dim", "empty", "duplicate"],
     )
     @BY_ENTRY_POINTS
-    def test_invalid_by_names_the_value_and_lists_the_value_dims(
-        self, panel, entry_point, by, offending
-    ):
+    def test_invalid_by_names_the_value_and_lists_the_value_dims(self, panel, entry_point, by):
         pred, truth = panel
-        with pytest.raises(ValueError, match=offending) as error:
+        with pytest.raises(ValueError, match=re.escape(f"by={by!r}")) as error:
             entry_point(pred, truth, by=by)
         assert "('time_future', 'series')" in str(error.value)
 
