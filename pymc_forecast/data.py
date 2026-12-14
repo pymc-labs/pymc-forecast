@@ -21,6 +21,7 @@ __all__ = [
     "DRAW_DIM",
     "FUTURE_DIM",
     "SAMPLE_DIMS",
+    "STEP_DIM",
     "TIME_DIM",
     "as_dataarray",
     "as_time_index",
@@ -45,6 +46,17 @@ TIME_DIM = "time"
 
 FUTURE_DIM = "time_future"
 """Dim name of the forecast-horizon time dimension."""
+
+STEP_DIM = "step"
+"""Dim name of backtest scores by step, in place of ``time_future``.
+
+A step is the position of a time point along ``time_future`` in the prediction
+that a backtest window scores, counted from 1. Without a ``transform``, step 1
+is the first time point after the window's training data, so step 3 means the
+same thing in every window. A ``transform`` that drops or aggregates time
+points changes this: the steps then count the time points it returns, so step 1
+is the first of those, which need not be the first time point after the
+training data."""
 
 
 def _drop_axis_name(index):

@@ -1,6 +1,8 @@
+import re
 from functools import partial
 
 import numpy as np
+import pandas as pd
 import pytest
 import xarray as xr
 
@@ -273,3 +275,231 @@ class TestEvaluateForecast:
             pred, truth, metrics={"cov80": partial(eval_coverage, alpha=0.8)}
         )
         assert abs(result["cov80"] - 1.0) < 0.05
+
+
+@pytest.fixture
+def panel():
+    """Labeled draws over 4 forecast dates and 3 series of different spread."""
+    rng = np.random.default_rng(3)
+    time_future = pd.date_range("2024-01-01", periods=4, freq="D")
+    series = ["a", "b", "c"]
+    spread = np.array([1.0, 2.0, 5.0])
+    pred = xr.DataArray(
+        rng.normal(size=(2, 50, 4, 3)) * spread,
+        dims=("chain", "draw", "time_future", "series"),
+        coords={"time_future": time_future, "series": series},
+    )
+    truth = xr.DataArray(
+        rng.normal(size=(4, 3)),
+        dims=("time_future", "series"),
+        coords={"time_future": time_future, "series": series},
+    )
+    return pred, truth
+
+
+@pytest.fixture
+def panel_train():
+    """Training data of the three series of ``panel``, each on a scale of its own."""
+    rng = np.random.default_rng(4)
+    spread = np.array([1.0, 2.0, 5.0])
+    return xr.DataArray(
+        np.cumsum(rng.normal(size=(12, 3)) * spread, axis=0),
+        dims=("time", "series"),
+        coords={"time": np.arange(12), "series": ["a", "b", "c"]},
+    )
+
+
+BUILT_IN_METRICS = {
+    "mae": eval_mae,
+    "rmse": eval_rmse,
+    "crps": eval_crps,
+    "coverage": eval_coverage,
+    "coverage_50": partial(eval_coverage, alpha=0.5),
+    "pinball": eval_pinball,
+    "interval_score": eval_interval_score,
+    "mase": make_mase(np.array([1.0, 2.0, 4.0, 8.0])),
+}
+
+# The two callers of the check of `by`: every built-in metric shares the one in
+# eval_mae, and evaluate_forecast has its own.
+BY_ENTRY_POINTS = pytest.mark.parametrize(
+    "entry_point", [eval_mae, evaluate_forecast], ids=["eval_mae", "evaluate_forecast"]
+)
+
+
+class TestScoresByDims:
+    @pytest.mark.parametrize("dim", ["time_future", "series"])
+    @pytest.mark.parametrize("metric", BUILT_IN_METRICS.values(), ids=BUILT_IN_METRICS.keys())
+    def test_score_by_dim_equals_metric_on_each_slice(self, panel, metric, dim):
+        pred, truth = panel
+        result = metric(pred, truth, by=dim)
+        assert result.dims == (dim,)
+        assert result.get_index(dim).equals(pred.get_index(dim))
+        for label in pred[dim].values:
+            expected = metric(pred.sel({dim: label}), truth.sel({dim: label}))
+            assert result.sel({dim: label}).item() == pytest.approx(expected)
+
+    @pytest.mark.parametrize("labeled_truth", [True, False], ids=["labeled", "numpy"])
+    def test_several_dims_follow_the_order_given(self, labeled_truth):
+        # Draws 0, 1, 2 shifted by 10 * time_future position + series position:
+        # the median is 1 + 10 * time_future position + series position. The
+        # truth is twice the median, so each MAE equals the median.
+        shift = 10.0 * np.arange(2)[:, None] + np.arange(2)[None, :]
+        pred = xr.DataArray(
+            np.arange(3.0)[:, None, None] + shift,
+            dims=("draw", "time_future", "series"),
+            coords={"time_future": [101, 102], "series": ["a", "b"]},
+        )
+        truth = np.array([[2.0, 4.0], [22.0, 24.0]])
+        if labeled_truth:
+            # Coordinates in reverse order: the truth must be matched by label.
+            truth = xr.DataArray(
+                truth[::-1, ::-1],
+                dims=("time_future", "series"),
+                coords={"time_future": [102, 101], "series": ["b", "a"]},
+            )
+        result = eval_mae(pred, truth, by=["series", "time_future"])
+        assert result.dims == ("series", "time_future")
+        assert list(result["series"].values) == ["a", "b"]
+        assert list(result["time_future"].values) == [101, 102]
+        np.testing.assert_allclose(result.values, [[1.0, 11.0], [2.0, 12.0]])
+
+    @pytest.mark.parametrize("entry_point", [eval_mae, evaluate_forecast])
+    def test_one_series_keeps_its_series_label(self, panel, entry_point):
+        pred, truth = panel
+        result = entry_point(pred.sel(series="b"), truth.sel(series="b"), by="time_future")
+        assert result["series"].item() == "b"
+        assert result.get_index("time_future").equals(pred.get_index("time_future"))
+
+    def test_mase_by_series_divides_each_series_by_its_own_scale(self):
+        # Seasonal-naive absolute differences are 1 for series a and 3 for series
+        # b, and the errors are 2 and 6: each series' own scale gives 2 for both,
+        # where the pooled scale of 2 would give 1 and 3.
+        train = xr.DataArray(
+            np.array([[0.0, 0.0], [1.0, 3.0], [2.0, 6.0], [3.0, 9.0]]),
+            dims=("time", "series"),
+            coords={"series": ["a", "b"]},
+        )
+        pred = xr.DataArray(
+            np.zeros((2, 1, 2)),
+            dims=("draw", "time_future", "series"),
+            coords={"series": ["a", "b"]},
+        )
+        truth = xr.DataArray([[2.0, 6.0]], dims=("time_future", "series"))
+        mase = make_mase(train)
+        np.testing.assert_allclose(mase(pred, truth, by="series").values, [2.0, 2.0])
+        assert mase(pred, truth) == pytest.approx(4.0 / 2.0)
+
+    @pytest.mark.parametrize("seasonality", [1, 3])
+    def test_mase_by_series_equals_mase_built_on_each_series_alone(
+        self, panel, panel_train, seasonality
+    ):
+        pred, truth = panel
+        result = make_mase(panel_train, seasonality=seasonality)(pred, truth, by="series")
+        assert result.dims == ("series",)
+        assert result.get_index("series").equals(pred.get_index("series"))
+        for label in ["a", "b", "c"]:
+            alone = make_mase(panel_train.sel(series=label), seasonality=seasonality)
+            expected = alone(pred.sel(series=label), truth.sel(series=label))
+            assert result.sel(series=label).item() == pytest.approx(expected)
+
+    def test_mase_by_time_future_divides_by_the_pooled_scale(self, panel, panel_train):
+        pred, truth = panel
+        mase = make_mase(panel_train)
+        expected = eval_mae(pred, truth, by="time_future") / mase.scale
+        xr.testing.assert_identical(mase(pred, truth, by="time_future"), expected)
+
+    def test_mase_matches_the_training_series_by_label(self, panel, panel_train):
+        pred, truth = panel
+        reordered = make_mase(panel_train.sel(series=["c", "a", "b"]))(pred, truth, by="series")
+        assert list(reordered["series"].values) == ["a", "b", "c"]
+        xr.testing.assert_allclose(reordered, make_mase(panel_train)(pred, truth, by="series"))
+
+    def test_mase_matches_by_position_on_a_dim_without_coordinates(self, panel, panel_train):
+        pred, truth = panel
+        unlabeled = make_mase(panel_train.drop_vars("series"))(pred, truth, by="series")
+        xr.testing.assert_identical(unlabeled, make_mase(panel_train)(pred, truth, by="series"))
+
+    @pytest.mark.parametrize(
+        "train",
+        [
+            lambda train: train.assign_coords(series=["a", "b", "d"]),
+            lambda train: train.isel(series=[0, 1]).drop_vars("series"),
+        ],
+        ids=["other_labels", "other_size_without_labels"],
+    )
+    def test_mase_with_other_training_series_rejected(self, panel, panel_train, train):
+        pred, truth = panel
+        mase = make_mase(train(panel_train))
+        with pytest.raises(ValueError, match="'series'"):
+            mase(pred, truth, by="series")
+
+    def test_mase_by_series_is_missing_for_a_constant_training_series(self, panel, panel_train):
+        pred, truth = panel
+        train = panel_train.copy()
+        train.loc[{"series": "b"}] = 3.0
+        result = make_mase(train)(pred, truth, by="series")
+        assert np.isnan(result.sel(series="b").item())
+        assert np.isfinite(result.sel(series=["a", "c"]).values).all()
+
+    def test_mase_with_numpy_training_data_keeps_the_pooled_scale(self, panel, panel_train):
+        pred, truth = panel
+        mase = make_mase(panel_train.values)
+        expected = eval_mae(pred, truth, by="series") / mase.scale
+        xr.testing.assert_identical(mase(pred, truth, by="series"), expected)
+
+    def test_evaluate_forecast_gives_mase_by_series_its_own_scale(self, panel, panel_train):
+        # largest_error has no by parameter: evaluate_forecast must slice for it.
+        def largest_error(pred, truth):
+            return float(np.abs(pred - truth).max())
+
+        pred, truth = panel
+        metrics = {"mase": make_mase(panel_train), "largest_error": largest_error}
+        result = evaluate_forecast(pred, truth, metrics=metrics, by="series")
+        for label in ["a", "b", "c"]:
+            pred_slice, truth_slice = pred.sel(series=label), truth.sel(series=label)
+            alone = make_mase(panel_train.sel(series=label))
+            assert result["mase"].sel(series=label).item() == pytest.approx(
+                alone(pred_slice, truth_slice)
+            )
+            assert result["largest_error"].sel(series=label).item() == pytest.approx(
+                largest_error(pred_slice, truth_slice)
+            )
+
+    def test_evaluate_forecast_by_gives_one_variable_per_metric_even_without_by(self, panel):
+        # largest_error has no by parameter: evaluate_forecast must slice for it.
+        def largest_error(pred, truth):
+            return float(np.abs(pred - truth).max())
+
+        pred, truth = panel
+        metrics = {**DEFAULT_METRICS, "largest_error": largest_error}
+        result = evaluate_forecast(pred, truth, metrics=metrics, by="series")
+        assert isinstance(result, xr.Dataset)
+        assert list(result.data_vars) == list(metrics)
+        for name, metric in metrics.items():
+            assert result[name].dims == ("series",)
+            for label in ["a", "b", "c"]:
+                expected = metric(pred.sel(series=label), truth.sel(series=label))
+                assert result[name].sel(series=label).item() == pytest.approx(expected)
+
+    @pytest.mark.parametrize(
+        "by",
+        ["draw", ["series", "region"], [], ["series", "series"]],
+        ids=["sample_dim", "unknown_dim", "empty", "duplicate"],
+    )
+    @BY_ENTRY_POINTS
+    def test_invalid_by_names_the_value_and_lists_the_value_dims(self, panel, entry_point, by):
+        pred, truth = panel
+        with pytest.raises(ValueError, match=re.escape(f"by={by!r}")) as error:
+            entry_point(pred, truth, by=by)
+        assert "('time_future', 'series')" in str(error.value)
+
+    @BY_ENTRY_POINTS
+    def test_by_with_unlabeled_prediction_rejected(self, panel, entry_point):
+        pred, truth = panel
+        unlabeled = pred.values.reshape(100, 4, 3)
+        with pytest.raises(ValueError, match="labeled prediction") as error:
+            entry_point(unlabeled, truth.values, by="series")
+        message = str(error.value)
+        assert "'series'" in message
+        assert "no named value dims" in message

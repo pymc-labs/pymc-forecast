@@ -1,5 +1,43 @@
 # `pymc_forecast.metrics`
 
+Every `eval_*` metric, the metric `make_mase` returns and `evaluate_forecast`
+take `by`, the value dims of a labeled prediction to keep. Without `by` a
+metric returns one float for the whole forecast. With `by` the prediction and
+the truth are split at each combination of the `by` coordinates and the metric
+is called on each slice, so each score equals the metric on that slice:
+
+```python
+eval_crps(pred, truth, by="time_future")  # DataArray over time_future
+eval_mae(pred, truth, by=["series", "time_future"])  # one score per element
+evaluate_forecast(pred, truth, by="series")  # Dataset, one variable per metric
+
+mase = make_mase(train)  # train: a DataArray over time and series
+mase(pred, truth, by="series")  # each series divided by its own training scale
+mase(pred, truth, by="time_future")  # each step divided by the pooled scale
+```
+
+The result has the `by` dims in the order given and the prediction's
+coordinates. `evaluate_forecast(by=...)` calls a metric that has a `by`
+keyword, as every built-in metric does, once with `by`, and splits the data
+itself for any other metric, so a metric of your own, `fn(pred, truth) ->
+float`, works there without a `by` parameter.
+
+MASE is the one metric whose score by a dim is not the metric on the slice.
+When the training data is a labeled `DataArray`, the MAE of each slice is
+divided by the mean seasonal-naive error over `time` and over every dim that
+`by` does not keep. So `by="series"` gives each series its own scale, which
+makes the scores free of each series' units, and `by="time_future"` gives the
+scale pooled over the whole training data. The training series are matched to
+the prediction's series by label, and different labels raise `ValueError`. A
+constant training series has a scale of zero, so its score is a missing value
+(NaN). With NumPy training data, every slice is divided by the pooled scale.
+`mase.scale` is always the pooled scale. `crps_empirical` returns elementwise
+scores and takes no `by`.
+
+`by` raises `ValueError` when the prediction is unlabeled, when `by` is empty,
+when it names a sample dim (`chain`, `draw`, `sample`) or a name that is
+not a dim of the prediction, and when it names a dim twice.
+
 ```{eval-rst}
 .. automodule:: pymc_forecast.metrics
    :members:
