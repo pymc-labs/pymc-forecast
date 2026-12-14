@@ -6,6 +6,15 @@ The dim/coord/group/variable names on prediction outputs (documented in
 [docs/schema.md](docs/schema.md)) are public API: any change to them is a
 breaking change, made only in a minor release and called out here.
 
+## Unreleased
+
+- `predict` no longer rejects zero-inflated and hurdle likelihoods on PyMC
+  5.28 with "depends on random variables that are not model variables".
+  PyMC 5.28 keeps a mixture component in their log density only to read its
+  shape, and reading a shape does not draw the component. `innovations` and
+  the `ssoe` noise use the same check and accept these distributions too
+  ([#107](https://github.com/pymc-labs/pymc-forecast/pull/107)).
+
 ## 0.4.0 (2026-11-19)
 
 - `backtest` takes a `forecast_fn` closure, the functional backtest of
