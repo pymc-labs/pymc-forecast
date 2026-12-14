@@ -993,12 +993,6 @@ def backtest(
                 train_pred, train_truth = transform(train_pred, train_truth)
             train_scores = _window_scores(train_pred, train_truth, window_metrics, in_sample_by)
 
-        # keep_predictions keeps all three fields; without it each stays None.
-        kept = (
-            {"prediction": pred, "forecast_logp": window.forecast_logp, "truth": truth}
-            if keep_predictions
-            else {}
-        )
         results.append(
             BacktestResult(
                 t0=t0,
@@ -1009,7 +1003,9 @@ def backtest(
                 test_walltime=window.test_walltime,
                 metrics=scores,
                 train_metrics=train_scores,
-                **kept,
+                prediction=pred if keep_predictions else None,
+                forecast_logp=window.forecast_logp if keep_predictions else None,
+                truth=truth if keep_predictions else None,
             )
         )
     return results
