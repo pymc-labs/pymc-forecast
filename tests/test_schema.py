@@ -24,6 +24,7 @@ def test_public_name_constants():
     assert pymc_forecast.STEP_DIM == "step"
     assert pymc_forecast.OBS_VAR == "obs"
     assert pymc_forecast.FORECAST_VAR == "forecast"
+    assert pymc_forecast.FORECAST_LOGP_VAR == "forecast_logp"
     assert pymc_forecast.EXPECTED_OBSERVATION_VAR == "expected_observation"
     assert pymc_forecast.EXPECTED_OBSERVATION_FORECAST_VAR == "expected_observation_future"
     assert pymc_forecast.MU_VAR == "mu"

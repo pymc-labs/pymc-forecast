@@ -1,8 +1,9 @@
 """Probabilistic forecast metrics, dim-aware.
 
 Each ``eval_*`` metric takes forecast samples and ground truth and reduces them
-to a single float; :func:`crps_empirical` returns elementwise scores and
-:func:`make_mase` builds a metric from training data.
+to a single float, except :func:`eval_log_score`, which reduces the log density
+of the truth under each sample; :func:`crps_empirical` returns
+elementwise scores and :func:`make_mase` builds a metric from training data.
 
 Inputs may be labeled (``xarray.DataArray``) or raw numpy:
 
@@ -39,7 +40,7 @@ from functools import partial
 import numpy as np
 import xarray as xr
 
-from pymc_forecast.data import SAMPLE_DIMS, TIME_DIM
+from pymc_forecast.data import SAMPLE_DIMS, TIME_DIM, _truth_reordered_to
 
 __all__ = [
     "DEFAULT_METRICS",
@@ -47,6 +48,7 @@ __all__ = [
     "eval_coverage",
     "eval_crps",
     "eval_interval_score",
+    "eval_log_score",
     "eval_mae",
     "eval_pinball",
     "eval_rmse",
@@ -85,43 +87,47 @@ def _dim_names(by: str | Sequence[str]) -> tuple[str, ...]:
     return (by,) if isinstance(by, str) else tuple(by)
 
 
+def _flatten_samples(array, called: str) -> np.ndarray:
+    """``array`` as numpy with one sample axis first.
+
+    A labeled ``array`` has its sample dims stacked into that axis, ahead of
+    its value dims in their order; other input is taken as it is. ``called``
+    is how the message names ``array``.
+
+    Raises
+    ------
+    ValueError
+        If a labeled ``array`` has no sample dim.
+    """
+    if not isinstance(array, xr.DataArray):
+        return np.asarray(array)
+    sample_dims = [dim for dim in array.dims if dim in _SAMPLE_DIMS]
+    if not sample_dims:
+        msg = (
+            f"a labeled {called} needs a sample dimension (one of {_SAMPLE_DIMS}); "
+            f"got dims {array.dims}"
+        )
+        raise ValueError(msg)
+    values = array.transpose(*sample_dims, *_value_dims(array)).values
+    return values.reshape(-1, *values.shape[len(sample_dims) :])
+
+
 def _as_sample_first(pred, truth) -> tuple[np.ndarray, np.ndarray]:
     """Normalize (pred, truth) to numpy with a flattened sample axis first."""
-    if isinstance(pred, xr.DataArray):
-        sample_dims = [dim for dim in pred.dims if dim in _SAMPLE_DIMS]
-        if not sample_dims:
-            msg = (
-                "labeled predictions need a sample dimension (one of "
-                f"{_SAMPLE_DIMS}); got dims {pred.dims}"
-            )
-            raise ValueError(msg)
+    pred_np = _flatten_samples(pred, "prediction")
+    if isinstance(pred, xr.DataArray) and isinstance(truth, xr.DataArray):
         value_dims = _value_dims(pred)
-        pred = pred.transpose(*sample_dims, *value_dims)
-        if isinstance(truth, xr.DataArray):
-            missing = [dim for dim in value_dims if dim not in truth.dims]
-            if missing:
-                msg = f"truth is missing prediction dims {missing}"
+        missing = [dim for dim in value_dims if dim not in truth.dims]
+        if missing:
+            msg = f"truth is missing prediction dims {missing}"
+            raise ValueError(msg)
+        truth = truth.transpose(*value_dims)
+        for dim in value_dims:
+            if pred.sizes[dim] != truth.sizes[dim]:
+                msg = f"prediction and truth sizes must match along '{dim}'"
                 raise ValueError(msg)
-            truth = truth.transpose(*value_dims)
-            for dim in value_dims:
-                if pred.sizes[dim] != truth.sizes[dim]:
-                    msg = f"prediction and truth sizes must match along '{dim}'"
-                    raise ValueError(msg)
-                if dim in pred.coords and dim in truth.coords:
-                    pred_index, truth_index = pred.get_index(dim), truth.get_index(dim)
-                    if not (pred_index.is_unique and truth_index.is_unique):
-                        msg = f"prediction and truth coordinates must be unique along '{dim}'"
-                        raise ValueError(msg)
-                    if pred_index.equals(truth_index):
-                        continue
-                    indexer = truth_index.get_indexer(pred_index)
-                    if (indexer < 0).any():
-                        msg = f"prediction and truth coordinates must match along '{dim}'"
-                        raise ValueError(msg)
-                    truth = truth.isel({dim: indexer})
-        pred_np = pred.values.reshape(-1, *pred.shape[len(sample_dims) :])
-    else:
-        pred_np = np.asarray(pred)
+            if dim in pred.coords and dim in truth.coords:
+                truth = _truth_reordered_to(truth, dim, pred.get_index(dim), called="prediction")
     truth_np = np.asarray(truth.values if isinstance(truth, xr.DataArray) else truth)
     if pred_np.ndim < 1 or pred_np.shape[1:] != truth_np.shape:
         msg = "truth shape must equal prediction shape without the sample axis"
@@ -132,11 +138,15 @@ def _as_sample_first(pred, truth) -> tuple[np.ndarray, np.ndarray]:
     return pred_np, truth_np
 
 
-def _check_by(pred, by: str | Sequence[str]) -> tuple[str, ...]:
-    """Return ``by`` as a tuple of the prediction's value dims, or raise ``ValueError``."""
+def _check_by(pred, by: str | Sequence[str], *, called: str = "prediction") -> tuple[str, ...]:
+    """Return ``by`` as a tuple of the value dims of ``pred``, or raise ``ValueError``.
+
+    ``called`` is how the messages name ``pred``: ``"prediction"`` for the
+    forecast samples of a metric, ``"forecast_logp"`` for the log score.
+    """
     if not isinstance(pred, xr.DataArray):
         msg = (
-            f"by={by!r} needs a labeled prediction (xarray.DataArray); the prediction "
+            f"by={by!r} needs a labeled {called} (xarray.DataArray); the {called} "
             f"is a {type(pred).__name__} and has no named value dims"
         )
         raise ValueError(msg)
@@ -144,8 +154,7 @@ def _check_by(pred, by: str | Sequence[str]) -> tuple[str, ...]:
     names = _dim_names(by)
     if not names or len(set(names)) < len(names) or not set(names) <= set(value_dims):
         msg = (
-            f"by={by!r} must name one or more of the prediction's value dims "
-            f"{value_dims}, each once"
+            f"by={by!r} must name one or more of the {called}'s value dims {value_dims}, each once"
         )
         raise ValueError(msg)
     return names
@@ -542,6 +551,95 @@ def eval_interval_score(
     below = penalty * (lo - truth) * (truth < lo)
     above = penalty * (truth - hi) * (truth > hi)
     return float((hi - lo + below + above).mean())
+
+
+def eval_log_score(forecast_logp, *, by: str | Sequence[str] | None = None) -> float | xr.DataArray:
+    r"""Log score: the mean log predictive density of the truth.
+
+    For each value element :math:`i`, the predictive density of the truth is
+    estimated as the mean over the :math:`S` samples of the density under
+    each sample, and the log score is the mean of its log over the :math:`N`
+    elements:
+
+    .. math::
+
+        \text{log score} = \frac{1}{N} \sum_{i=1}^{N}
+            \log\Big(\frac{1}{S} \sum_{s=1}^{S} \exp \ell_{s,i}\Big),
+
+    where :math:`\ell_{s,i}` is ``forecast_logp`` at sample :math:`s` and
+    element :math:`i`. The inner log-mean-exp is computed stably. The score
+    is in nats per element and is not negated: higher is better.
+
+    Parameters
+    ----------
+    forecast_logp : xarray.DataArray or array_like
+        Log density of the truth under each sample, such as the
+        ``forecast_logp`` variable of a forecast made with ``truth``: a
+        DataArray with sample dims named ``chain``, ``draw`` or ``sample``, or
+        an array with the sample axis first.
+    by : str or sequence of str, optional
+        Value dims of a labeled ``forecast_logp`` to keep. ``None`` (the
+        default) averages over every element. Otherwise the score at each
+        combination of the ``by`` coordinates is the log score of that slice
+        of ``forecast_logp`` alone: the mean over the other value dims only.
+
+    Returns
+    -------
+    float or xarray.DataArray
+        The log score over every value element. With ``by``, a DataArray over
+        the ``by`` dims, in the order given and with the coordinates of
+        ``forecast_logp``, holding the score of each slice. A missing value
+        in ``forecast_logp`` gives a missing score for every slice that holds
+        it. An element whose log density is minus infinity under every
+        sample, a truth to which the model gives no density, gives a score of
+        minus infinity for every slice that holds it and no missing value.
+
+    Raises
+    ------
+    ValueError
+        If ``forecast_logp`` has no samples or a labeled ``forecast_logp`` has
+        no sample dim; or if ``by`` is set with an unlabeled
+        ``forecast_logp``, is empty, or names a sample dim (``chain``,
+        ``draw``, ``sample``) or a name that is not a dim of
+        ``forecast_logp``, or names a dim twice.
+
+    Warnings
+    --------
+    - The score is a Monte Carlo average over the samples, and is noisy with
+      few samples.
+    - For a model with latents on the forecast horizon (``{name}_future``
+      variables), each sample's density depends on the future latents drawn
+      for it, so the score varies with the random seed and with
+      ``batch_size``.
+    - A hurdle model mixes probability mass at zero with density above zero:
+      a zero contributes a log probability and a positive value a log
+      density, which depends on the unit of the data, so the two are not on
+      the same scale.
+    """
+    if by is not None:
+        by = _check_by(forecast_logp, by, called="forecast_logp")
+    values = _flatten_samples(forecast_logp, "forecast_logp")
+    if values.ndim < 1 or values.shape[0] == 0:
+        msg = (
+            "forecast_logp must contain at least one sample, on a labeled sample dim "
+            f"or the first axis; got shape {values.shape}"
+        )
+        raise ValueError(msg)
+    values = values.astype(np.float64, copy=False)
+    peak = values.max(axis=0)
+    shift = np.where(np.isfinite(peak), peak, 0.0)
+    with np.errstate(divide="ignore"):
+        log_mean_density = shift + np.log(np.exp(values - shift).mean(axis=0))
+    if by is None:
+        return float(log_mean_density.mean())
+    # The score of a slice is the mean of its elements, so one mean over the dims
+    # that by does not keep scores every slice; skipna=False keeps a missing value.
+    value_dims = _value_dims(forecast_logp)
+    elementwise = xr.DataArray(
+        log_mean_density, dims=value_dims, coords=_coords_on_dims(forecast_logp, value_dims)
+    )
+    averaged_dims = [dim for dim in value_dims if dim not in by]
+    return elementwise.mean(averaged_dims, skipna=False).transpose(*by)
 
 
 def _scale_matched_to(scale: xr.DataArray, mae: xr.DataArray) -> xr.Variable:
