@@ -72,12 +72,12 @@ def _value_dims(pred: xr.DataArray) -> tuple[str, ...]:
 
 
 def _coords_on_dims(array: xr.DataArray, dims: Sequence[str]) -> dict[str, xr.DataArray]:
-    """The coordinates of ``array`` that lie on ``dims``: each has dims, and all are in ``dims``."""
-    return {
-        name: coord
-        for name, coord in array.coords.items()
-        if coord.dims and set(coord.dims) <= set(dims)
-    }
+    """The coordinates of ``array`` whose dims are all in ``dims``, scalar coordinates included.
+
+    A scalar coordinate, such as ``series`` after ``pred.sel(series="a")``, has
+    no dims and so is kept, as ``pred.mean(("chain", "draw"))`` keeps it.
+    """
+    return {name: coord for name, coord in array.coords.items() if set(coord.dims) <= set(dims)}
 
 
 def _dim_names(by: str | Sequence[str]) -> tuple[str, ...]:

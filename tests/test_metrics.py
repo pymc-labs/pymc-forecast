@@ -364,6 +364,13 @@ class TestScoresByDims:
         assert list(result["time_future"].values) == [101, 102]
         np.testing.assert_allclose(result.values, [[1.0, 11.0], [2.0, 12.0]])
 
+    @pytest.mark.parametrize("entry_point", [eval_mae, evaluate_forecast])
+    def test_one_series_keeps_its_series_label(self, panel, entry_point):
+        pred, truth = panel
+        result = entry_point(pred.sel(series="b"), truth.sel(series="b"), by="time_future")
+        assert result["series"].item() == "b"
+        assert result.get_index("time_future").equals(pred.get_index("time_future"))
+
     def test_mase_by_series_divides_each_series_by_its_own_scale(self):
         # Seasonal-naive absolute differences are 1 for series a and 3 for series
         # b, and the errors are 2 and 6: each series' own scale gives 2 for both,
