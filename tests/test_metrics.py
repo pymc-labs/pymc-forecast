@@ -698,6 +698,23 @@ class TestPit:
         )
         xr.testing.assert_allclose(pit(pred, truth, random_seed=0), expected)
 
+    def test_a_one_series_prediction_keeps_its_scalar_series_coordinate(self):
+        rng = np.random.default_rng(19)
+        dates = pd.date_range("2026-01-01", periods=3, freq="D")
+        pred = xr.DataArray(
+            rng.normal(size=(1, 4, 3, 2)),
+            dims=("chain", "draw", "time_future", "series"),
+            coords={"chain": [0], "draw": np.arange(4), "time_future": dates, "series": ["a", "b"]},
+        )
+        truth = xr.DataArray(
+            rng.normal(size=(3, 2)),
+            dims=("time_future", "series"),
+            coords={"time_future": dates, "series": ["a", "b"]},
+        )
+        result = pit(pred.sel(series="a"), truth.sel(series="a"))
+        assert result.dims == ("time_future",)
+        assert result["series"].item() == "a"
+
     def test_a_forecast_that_is_too_narrow_puts_more_mass_in_the_outer_bins(self):
         # The samples have half the standard deviation of the truth.
         rng = np.random.default_rng(15)
