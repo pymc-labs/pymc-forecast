@@ -1145,6 +1145,23 @@ class TestLogScore:
                 eval_log_score(logp, by="time_future").values, result.metrics["log_score"].values
             )
 
+    def test_default_forecaster_scores_the_truth_that_backtest_builds(self):
+        # The window's truth goes through the label checks of forecast on a fitted model.
+        data, cov = make_trend_data(t_obs=13, horizon=0)
+        (result,) = backtest(
+            data,
+            cov,
+            linear_model,
+            forecaster_options=FAST,
+            log_score=True,
+            keep_predictions=True,
+            **THREE_STEP_WINDOWS,
+        )
+        score = result.metrics["log_score"]
+        assert np.isfinite(score)
+        assert score == eval_log_score(result.forecast_logp)
+        np.testing.assert_array_equal(result.forecast_logp["time_future"], [10, 11, 12])
+
 
 def used_generator(seed):
     """A generator that has already drawn numbers; its spawned children do not change."""
