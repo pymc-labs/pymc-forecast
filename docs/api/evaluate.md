@@ -71,7 +71,7 @@ windows into one histogram:
 
 ```python
 results = backtest(data, covariates, model_fn, keep_predictions=True)
-rng = np.random.default_rng(0)  # one generator: fresh tie-breaks in every window
+rng = np.random.default_rng(0)  # one generator: fresh uniform draws in every window
 pit_values = [pit(result.prediction, result.truth, random_seed=rng) for result in results]
 pooled = xr.concat(pit_values, dim="time_future")  # keeps each window's dates
 ```

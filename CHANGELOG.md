@@ -20,10 +20,11 @@ breaking change, made only in a minor release and called out here.
   ([#102](https://github.com/pymc-labs/pymc-forecast/issues/102)).
 - `pit(pred, truth, *, random_seed=None)` returns one probability integral
   transform (PIT) value per element of the truth, computed from the forecast
-  samples: (number of samples below the truth + U × number of samples equal
-  to it) / number of samples, with U drawn uniform on [0, 1] for each
-  element. Ties are always randomised, so a calibrated forecast of counts
-  still gives uniform values. A labeled prediction gives a `DataArray` on its
+  samples with the truth counted as one more draw: (number of samples below
+  the truth + U × (number of samples equal to it + 1)) / (number of
+  samples + 1), with U drawn uniform on [0, 1] for each element. A calibrated
+  forecast therefore gives uniform values for any number of samples, with or
+  without ties, so also for a forecast of counts. A labeled prediction gives a `DataArray` on its
   value dims with its coordinates, and a NumPy prediction gives a NumPy
   array. A missing truth value, or a missing value among an element's
   samples, gives a missing PIT value. `random_seed` accepts an integer, a

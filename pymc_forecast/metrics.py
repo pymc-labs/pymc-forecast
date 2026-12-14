@@ -274,15 +274,21 @@ def pit(pred, truth, *, random_seed=None) -> np.ndarray | xr.DataArray:
 
     .. math::
 
-        \mathrm{PIT} = \frac{\#\{\text{samples} < y\} + U\,\#\{\text{samples} = y\}}{n},
+        \mathrm{PIT} = \frac{\#\{\text{samples} < y\} + U\,(\#\{\text{samples} = y\} + 1)}{n + 1},
 
     where :math:`y` is the truth and :math:`U` is drawn uniform on [0, 1] for
-    each element. Ties between the truth and the samples are always randomised,
-    so a calibrated forecast of counts still gives uniform values. Only the
+    each element. The truth is counted as one more draw: the value is the rank
+    of the truth among the :math:`n + 1` values, 0 for the lowest and with ties
+    between the truth and the samples broken at random, plus a uniform draw on
+    [0, 1], all divided by :math:`n + 1`. For a calibrated forecast the truth
+    and the samples come from the same distribution, so every rank is equally
+    likely, and the values are uniform on [0, 1] for any number of samples,
+    with or without ties, so also for a forecast of counts. Without the truth
+    counted, divided by :math:`n`, values without ties could only be multiples
+    of :math:`1/n`, which are not uniform when :math:`n` is small. Only the
     samples are used, so the forecast can come from any model or fitting method.
 
-    For a calibrated forecast the values are uniform on [0, 1]. In a histogram
-    of the values, more mass in the outer bins than in the inner ones means
+    In a histogram of the values, more mass in the outer bins than in the inner ones means
     the forecast is too narrow, more mass in the inner bins means it is too
     wide, and more mass near 0 (near 1) means the samples tend to lie above
     (below) the truth.
@@ -299,7 +305,7 @@ def pit(pred, truth, *, random_seed=None) -> np.ndarray | xr.DataArray:
         and coordinates; otherwise it is used positionally. A missing (NaN)
         truth gives a missing PIT value.
     random_seed : int, numpy.random.Generator or None, optional
-        Seed for the uniform tie-breaks, passed to
+        Seed for the uniform draw :math:`U` of each element, passed to
         ``numpy.random.default_rng``. The same integer, or a Generator in the
         same state, gives the same values; ``None`` draws fresh entropy.
 
@@ -320,10 +326,12 @@ def pit(pred, truth, *, random_seed=None) -> np.ndarray | xr.DataArray:
     samples, truth_np = _as_sample_first(pred, truth)
     below = (samples < truth_np).sum(axis=0)
     equal = (samples == truth_np).sum(axis=0)
-    tie_break = np.random.default_rng(random_seed).uniform(size=truth_np.shape)
-    values = (below + tie_break * equal) / samples.shape[0]
-    # NaN compares False with everything, so a missing truth would read as 0
-    # and a missing sample would count in n but never as below or equal.
+    uniform_draw = np.random.default_rng(random_seed).uniform(size=truth_np.shape)
+    # The truth counts as one more draw, which ties with itself.
+    values = (below + uniform_draw * (equal + 1)) / (samples.shape[0] + 1)
+    # NaN compares False with everything, so a missing truth would count no
+    # sample as below or equal, and a missing sample would count in n but
+    # never as below or equal.
     missing = np.isnan(truth_np) | np.isnan(samples).any(axis=0)
     values = np.where(missing, np.nan, values)
     if not isinstance(pred, xr.DataArray):

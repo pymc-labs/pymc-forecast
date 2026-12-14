@@ -64,11 +64,15 @@ infinity under every sample gives a score of minus infinity. The warnings in the
 comparable: few samples, latents on the forecast horizon, and hurdle models.
 
 `pit(pred, truth, *, random_seed=None)` returns the probability integral
-transform (PIT) value of each truth element: the number of samples below the
-truth plus U times the number of samples equal to it, divided by the number of
-samples, with U drawn uniform on [0, 1] for each element. Ties are always
-randomised, so a calibrated forecast of counts still gives uniform values.
-`pit` uses only the samples, so it works however the forecast was produced.
+transform (PIT) value of each truth element, with the truth counted as one
+more draw: the number of samples below the truth plus U times one more than
+the number of samples equal to it, divided by one more than the number of
+samples, with U drawn uniform on [0, 1] for each element. A calibrated
+forecast then gives uniform values for any number of samples, with or without
+ties, so also for a forecast of counts. Without the truth counted, values
+without ties could only be multiples of 1 / (number of samples), which are not
+uniform when there are few samples. `pit` uses only the samples, so it works
+however the forecast was produced.
 
 ```python
 pit_values = pit(pred, truth, random_seed=0)  # DataArray on the value dims of pred
