@@ -306,7 +306,7 @@ def _check_batch_size(forecaster_cls, *, eval_train: bool) -> None:
         raise TypeError(msg)
 
 
-def _check_log_score(*, forecaster_cls, forecast_fn, transform, var_name: str, metrics) -> None:
+def _check_log_score(*, forecaster_cls, forecast_fn, transform, var_name: str) -> None:
     """Reject the arguments ``log_score=True`` cannot work with, before any fit.
 
     The log score is the density of the truth under the forecaster's own model:
@@ -314,9 +314,7 @@ def _check_log_score(*, forecaster_cls, forecast_fn, transform, var_name: str, m
     draws but not the density, the density is of ``"forecast"`` alone, and
     the truth reaches the model through the ``truth`` parameter of the
     forecaster's ``forecast`` method. ``forecaster_cls=None`` is
-    :class:`~pymc_forecast.forecaster.Forecaster`, which takes ``truth``. The
-    log score is added to the metrics as ``"log_score"``, so ``metrics`` must
-    not already hold that name.
+    :class:`~pymc_forecast.forecaster.Forecaster`, which takes ``truth``.
     """
     _reject_combination(
         "log_score=True",
@@ -328,12 +326,6 @@ def _check_log_score(*, forecaster_cls, forecast_fn, transform, var_name: str, m
         f"the log score is the density of the untransformed truth under {FORECAST_VAR!r}, "
         "returned by the forecast method of forecaster_cls",
     )
-    if metrics is not None and _LOG_SCORE in metrics:
-        msg = (
-            f"log_score=True adds the metric {_LOG_SCORE!r}, but metrics already has a metric "
-            f"named {_LOG_SCORE!r}; rename it, or pass log_score=False"
-        )
-        raise ValueError(msg)
     method = _method_without_keyword(forecaster_cls, "truth", ("forecast",))
     if method is not None:
         msg = (
@@ -804,9 +796,9 @@ def backtest(
         and add ``"log_score"`` to the window's ``metrics``, after the other
         metrics and by the same ``by`` (see the log score section above).
         With ``keep_predictions=True`` each result also keeps its
-        ``forecast_logp``. ``metrics`` must not already name a metric
-        ``"log_score"``. ``False`` (the default) passes no ``truth`` and
-        changes nothing.
+        ``forecast_logp``. Neither ``metrics`` nor the metrics that
+        ``per_window_metrics`` returns may name a metric ``"log_score"``.
+        ``False`` (the default) passes no ``truth`` and changes nothing.
 
     Returns
     -------
@@ -841,13 +833,14 @@ def backtest(
         twice, or names a sample dim or anything else that is not a dim of
         ``data`` (with ``time_future`` in place of ``time``), such as
         ``"step"``; or ``log_score=True`` is combined with ``forecast_fn``,
-        ``transform``, a ``var_name`` other than ``"forecast"``, a
+        ``transform``, a ``var_name`` other than ``"forecast"``, or a
         ``forecaster_cls`` whose ``forecast`` method does not accept
-        ``truth``, or ``metrics`` that already name a metric
-        ``"log_score"``. After a closure call, if its draws have no sample
-        dim. With a ``transform``, the same checks of ``by`` against the dims
-        of the transformed prediction, when the first window is scored. With
-        ``log_score=True``, the errors of
+        ``truth``. Before the fit of a window, with ``log_score=True``, if
+        ``metrics`` or the metrics ``per_window_metrics`` returns for that
+        window name a metric ``"log_score"``. After a closure call, if its
+        draws have no sample dim. With a ``transform``, the same checks of
+        ``by`` against the dims of the transformed prediction, when the first
+        window is scored. With ``log_score=True``, the errors of
         :func:`~pymc_forecast.prediction.forecast` for a truth or a model the
         log score cannot handle propagate.
     TypeError
@@ -886,7 +879,6 @@ def backtest(
             forecast_fn=forecast_fn,
             transform=transform,
             var_name=var_name,
-            metrics=metrics,
         )
     data_obj = _as_backtest_data(data)
     if by is not None and transform is None:
@@ -929,6 +921,16 @@ def backtest(
         window_metrics = dict(metrics)
         if per_window_metrics is not None:
             window_metrics.update(per_window_metrics(t0, t1, t2))
+        if log_score and _LOG_SCORE in window_metrics:
+            # Checked on the merged metrics of each window, before its fit, so a
+            # metric of that name from metrics or from per_window_metrics is
+            # never replaced by the log score.
+            msg = (
+                f"log_score=True adds the metric {_LOG_SCORE!r}, but metrics or "
+                f"per_window_metrics already has a metric named {_LOG_SCORE!r}; rename it, "
+                "or pass log_score=False"
+            )
+            raise ValueError(msg)
 
         train_data = data_obj.isel({TIME_DIM: slice(t0, t1)})
         window_cov = cov_da.isel({TIME_DIM: slice(t0, t2)})

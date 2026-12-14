@@ -22,7 +22,9 @@ breaking change, made only in a minor release and called out here.
   combined with `forecast_fn`, `transform`, a `var_name` other than
   `"forecast"`, a forecaster class whose `forecast` has no `truth`
   parameter, such as `StatespaceForecaster`, or `metrics` that already name
-  a metric `log_score`
+  a metric `log_score`. Before the fit of each window, it raises
+  `ValueError` when the metrics that `per_window_metrics` returns name a
+  metric `log_score`
   ([#102](https://github.com/pymc-labs/pymc-forecast/issues/102)).
 - `truth` raises `ValueError` before predictive sampling, with a message
   that names the rule that failed, for a model whose `forecast_logp` would

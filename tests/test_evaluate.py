@@ -1008,6 +1008,13 @@ class DensityForecaster:
         return {"predictions": predictions}
 
 
+class UnfittableDensityForecaster(DensityForecaster):
+    """``forecast`` takes ``truth``; a fit fails the test."""
+
+    def __init__(self, *args, **kwargs):
+        never_called()
+
+
 def mixture_log_density(truth, last):
     """Log density of ``truth`` under an equal mixture of N(last, 1) and N(last + 1, 1)."""
     below = stats.norm.logpdf(truth - last)
@@ -1090,9 +1097,17 @@ class TestLogScore:
                 r"log_score=True.*UnfittableForecaster\.forecast does not accept truth",
             ),
             (
-                {"forecaster_cls": UnfittableForecaster, "metrics": {"log_score": eval_mae}},
+                {"forecaster_cls": UnfittableDensityForecaster, "metrics": {"log_score": eval_mae}},
                 ValueError,
                 r"log_score=True.*metrics.*'log_score'",
+            ),
+            (
+                {
+                    "forecaster_cls": UnfittableDensityForecaster,
+                    "per_window_metrics": lambda t0, t1, t2: {"log_score": eval_mae},
+                },
+                ValueError,
+                r"log_score=True.*per_window_metrics.*'log_score'",
             ),
         ],
         ids=[
@@ -1101,6 +1116,7 @@ class TestLogScore:
             "var_name",
             "forecast-without-truth",
             "metric-named-log-score",
+            "per-window-metric-named-log-score",
         ],
     )
     def test_unsupported_combinations_rejected_before_the_first_fit(self, kwargs, error, match):
