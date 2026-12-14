@@ -1093,7 +1093,7 @@ class TestLogScore:
             ),
             (
                 {"forecaster_cls": UnfittableForecaster},
-                ValueError,
+                TypeError,
                 r"log_score=True.*UnfittableForecaster\.forecast does not accept truth",
             ),
             (

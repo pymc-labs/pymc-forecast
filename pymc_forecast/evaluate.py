@@ -332,7 +332,7 @@ def _check_log_score(*, forecaster_cls, forecast_fn, transform, var_name: str) -
             f"log_score=True passes each window's truth to forecast, but {method} does not "
             "accept truth; pass log_score=False"
         )
-        raise ValueError(msg)
+        raise TypeError(msg)
 
 
 def _check_closure_covariates(data_obj, cov_da: xr.DataArray) -> None:
@@ -612,8 +612,8 @@ def backtest(
     :class:`~pymc_forecast.statespace.StatespaceForecaster`, is then rejected
     before the first fit with a ``TypeError``. With ``log_score=True``, a
     class whose ``forecast`` has neither a ``truth`` parameter nor
-    ``**kwargs`` is rejected before the first fit with a ``ValueError``. The
-    checks read the methods of the class; a factory function or a
+    ``**kwargs`` is rejected before the first fit with a ``TypeError`` too.
+    The checks read the methods of the class; a factory function or a
     ``functools.partial`` is not checked.
 
     **Log score.** With ``log_score=True``, each window passes its truth to
@@ -833,9 +833,8 @@ def backtest(
         twice, or names a sample dim or anything else that is not a dim of
         ``data`` (with ``time_future`` in place of ``time``), such as
         ``"step"``; or ``log_score=True`` is combined with ``forecast_fn``,
-        ``transform``, a ``var_name`` other than ``"forecast"``, or a
-        ``forecaster_cls`` whose ``forecast`` method does not accept
-        ``truth``. Before the fit of a window, with ``log_score=True``, if
+        ``transform`` or a ``var_name`` other than ``"forecast"``. Before the
+        fit of a window, with ``log_score=True``, if
         ``metrics`` or the metrics ``per_window_metrics`` returns for that
         window name a metric ``"log_score"``. After a closure call, if its
         draws have no sample dim. With a ``transform``, the same checks of
@@ -846,9 +845,10 @@ def backtest(
         :class:`~pymc_forecast.exceptions.HorizonError`, a ``ValueError``).
     TypeError
         Before any fit, if ``data`` is a ``Dataset`` and ``forecast_fn`` is
-        not given, or ``batch_size`` is set and a method of
-        ``forecaster_cls`` does not accept it. After a closure call, if it
-        returned something other than an ``xarray.DataArray``.
+        not given, ``batch_size`` is set and a method of ``forecaster_cls``
+        does not accept it, or ``log_score=True`` and the ``forecast`` method
+        of ``forecaster_cls`` does not accept ``truth``. After a closure
+        call, if it returned something other than an ``xarray.DataArray``.
     KeyError
         After the first forecast, if the result of ``forecaster_cls.forecast``
         has no ``predictions`` group, no ``var_name`` variable in it, or,

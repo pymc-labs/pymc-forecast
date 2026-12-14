@@ -20,9 +20,10 @@ breaking change, made only in a minor release and called out here.
   reproduces the window's `log_score` or rescores it by another dim without
   refitting. Before the first fit, `log_score=True` raises `ValueError` when
   combined with `forecast_fn`, `transform`, a `var_name` other than
-  `"forecast"`, a forecaster class whose `forecast` has no `truth`
-  parameter, such as `StatespaceForecaster`, or `metrics` that already name
-  a metric `log_score`. Before the fit of each window, it raises
+  `"forecast"`, or `metrics` that already name a metric `log_score`, and
+  `TypeError`, as for `batch_size`, when combined with a forecaster class
+  whose `forecast` has no `truth` parameter, such as `StatespaceForecaster`.
+  Before the fit of each window, it raises
   `ValueError` when the metrics that `per_window_metrics` returns name a
   metric `log_score`
   ([#102](https://github.com/pymc-labs/pymc-forecast/issues/102)).

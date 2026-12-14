@@ -54,12 +54,12 @@ log score.
 
 The log score needs the model's density, so `backtest` raises `ValueError`
 before the first fit when `log_score=True` is combined with a `forecast_fn`
-closure, with `transform`, with a `var_name` other than `"forecast"`, with a
-forecaster class whose `forecast` has no `truth` parameter, such as
-`StatespaceForecaster`, or with `metrics` that already name a metric
-`log_score`. A metric named `log_score` that `per_window_metrics` returns
-raises `ValueError` before the fit of its window. The caveats in the
-`eval_log_score` docstring apply.
+closure, with `transform`, with a `var_name` other than `"forecast"`, or with
+`metrics` that already name a metric `log_score`. It raises `TypeError` before
+the first fit, as for `batch_size`, when the forecaster class's `forecast` has
+no `truth` parameter, such as `StatespaceForecaster`. A metric named
+`log_score` that `per_window_metrics` returns raises `ValueError` before the fit
+of its window. The caveats in the `eval_log_score` docstring apply.
 
 ```{eval-rst}
 .. automodule:: pymc_forecast.evaluate
