@@ -104,44 +104,6 @@ class BacktestResult:
     train_metrics: dict[str, float | xr.DataArray] = field(default_factory=dict)
     prediction: xr.DataArray | None = None
 
-    def _split_points(self) -> dict[str, int]:
-        """This window's split points, the table columns ``t0``, ``t1`` and ``t2``."""
-        return {"t0": self.t0, "t1": self.t1, "t2": self.t2}
-
-    def _sample_count_and_walltimes(self) -> dict[str, float]:
-        """This window's table columns ``num_samples``, ``train_walltime`` and ``test_walltime``."""
-        return {
-            "num_samples": self.num_samples,
-            "train_walltime": self.train_walltime,
-            "test_walltime": self.test_walltime,
-        }
-
-    def _score_columns(self) -> dict[str, float | xr.DataArray]:
-        """Each metric's score, then ``train_<name>`` for each in-sample metric's score."""
-        in_sample = {f"train_{name}": score for name, score in self.train_metrics.items()}
-        return {**self.metrics, **in_sample}
-
-    def _to_dataframe(self):
-        """This window's rows of :func:`results_to_dataframe` for a result of ``backtest(by=...)``.
-
-        Every metric of such a result is a DataArray over the ``by`` dims. The
-        table has one row per combination of ``by`` coordinates, and the ``by``
-        dims follow the split points. A score over fewer dims, such as an
-        in-sample score without ``step``, repeats on each row it covers.
-        """
-        by_dims = next(iter(self.metrics.values())).dims
-        scores = xr.Dataset(self._score_columns()).reset_coords(drop=True)
-        frame = scores.to_dataframe(dim_order=list(by_dims)).reset_index()
-        split_points = self._split_points()
-        for position, (name, value) in enumerate(split_points.items()):
-            frame.insert(position, name, value)
-        after_by_dims = len(split_points) + len(by_dims)
-        for position, (name, value) in enumerate(
-            self._sample_count_and_walltimes().items(), start=after_by_dims
-        ):
-            frame.insert(position, name, value)
-        return frame
-
 
 def _resolve_window_type(window_type: WindowType | None, train_window: int | None) -> WindowType:
     if window_type is None:
@@ -910,16 +872,34 @@ def results_to_dataframe(results: list[BacktestResult]):
     """
     import pandas as pd
 
-    if any(
-        isinstance(score, xr.DataArray) for result in results for score in result.metrics.values()
-    ):
-        return pd.concat([result._to_dataframe() for result in results], ignore_index=True)
-    rows = [
-        {
-            **result._split_points(),
-            **result._sample_count_and_walltimes(),
-            **result._score_columns(),
+    frames = []
+    for result in results:
+        scores = {
+            **result.metrics,
+            **{f"train_{name}": score for name, score in result.train_metrics.items()},
         }
-        for result in results
-    ]
-    return pd.DataFrame(rows)
+        # Every metric of a result of backtest(by=...) is a DataArray over the by dims.
+        by_dims = next(
+            (
+                list(score.dims)
+                for score in result.metrics.values()
+                if isinstance(score, xr.DataArray)
+            ),
+            None,
+        )
+        if by_dims is None:
+            frame = pd.DataFrame([scores])
+        else:
+            # A score over fewer dims, such as an in-sample score without step,
+            # repeats on each row it covers.
+            dataset = xr.Dataset(scores).reset_coords(drop=True)
+            frame = dataset.to_dataframe(dim_order=by_dims).reset_index()
+        window = {"t0": result.t0, "t1": result.t1, "t2": result.t2}
+        timing = {
+            "num_samples": result.num_samples,
+            "train_walltime": result.train_walltime,
+            "test_walltime": result.test_walltime,
+        }
+        columns = [*window, *(by_dims or []), *timing, *scores]
+        frames.append(frame.assign(**window, **timing)[columns])
+    return pd.concat(frames, ignore_index=True) if frames else pd.DataFrame()
