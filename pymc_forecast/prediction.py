@@ -612,8 +612,10 @@ def forecast(
     conditional on that draw's parameters and future latents. It has the
     dims and coordinates of ``"forecast"``. For a count model it is the log
     probability mass, so it is exact for counts. It is computed alongside
-    the forecast from the same draws, and the ``"forecast"`` draws are
-    identical with and without ``truth`` for the same ``random_seed``.
+    the forecast from the same draws, and for the same ``random_seed`` the
+    ``"forecast"`` draws with and without ``truth`` are the same up to
+    floating-point rounding: PyMC compiles another graph with ``truth``,
+    which can round a few values differently in the last bit.
     :func:`~pymc_forecast.metrics.eval_log_score` reduces it to a log score;
     its docstring lists the caveats of that score.
 
@@ -763,7 +765,9 @@ def forecast(
         # PyMC seeds each random variable in the order a depth-first search from
         # the last listed variable finds it (pymc.pytensorf.compile). Listed
         # first, "forecast_logp" is searched last, so every other variable gets
-        # the seed it gets without truth and the "forecast" draws do not change.
+        # the seed it gets without truth and the "forecast" draws stay the same,
+        # up to floating-point rounding. This order is not public PyMC behaviour;
+        # the test of the draws with and without truth guards it.
         var_names = [FORECAST_LOGP_VAR, *(name for name in var_names if name != FORECAST_LOGP_VAR)]
     if num_samples is not None:
         posterior = thin_draws(posterior, num_samples, random_seed)

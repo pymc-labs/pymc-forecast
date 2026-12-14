@@ -60,8 +60,8 @@ breaking change, made only in a minor release and called out here.
   of `forecast`, the log density of the truth under the model, with the
   dims and coordinates of `forecast`. The public constant
   `FORECAST_LOGP_VAR` holds the name, and the output schema page lists it.
-  The `forecast` draws are identical with and without `truth` for the same
-  seed. Labeled truth, a `DataArray` or a pandas `Series` or `DataFrame`, is
+  For the same seed, the `forecast` draws with and without `truth` are the
+  same up to floating-point rounding. Labeled truth, a `DataArray` or a pandas `Series` or `DataFrame`, is
   aligned to `forecast` by dim name and label (timezone-aware dates match as
   instants); the index of a pandas truth holds the `time_future` labels and
   the columns of a `DataFrame` become `series`. NumPy arrays and lists are
