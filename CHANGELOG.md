@@ -25,10 +25,11 @@ breaking change, made only in a minor release and called out here.
   ([#102](https://github.com/pymc-labs/pymc-forecast/issues/102)).
 - `pit(pred, truth, *, random_seed=None)` returns one probability integral
   transform (PIT) value per element of the truth, computed from the forecast
-  samples: (number of samples below the truth + U × number of samples equal
-  to it) / number of samples, with U drawn uniform on [0, 1] for each
-  element. Ties are always randomised, so a calibrated forecast of counts
-  still gives uniform values. A labeled prediction gives a `DataArray` on its
+  samples with the truth counted as one more draw: (number of samples below
+  the truth + U × (number of samples equal to it + 1)) / (number of
+  samples + 1), with U drawn uniform on [0, 1] for each element. A calibrated
+  forecast therefore gives uniform values for any number of samples, with or
+  without ties, so also for a forecast of counts. A labeled prediction gives a `DataArray` on its
   value dims with its coordinates, and a NumPy prediction gives a NumPy
   array. A missing truth value, or a missing value among an element's
   samples, gives a missing PIT value. `random_seed` accepts an integer, a
@@ -46,25 +47,28 @@ breaking change, made only in a minor release and called out here.
   reproduces the window's `log_score` or rescores it by another dim without
   refitting. Before the first fit, `log_score=True` raises `ValueError` when
   combined with `forecast_fn`, `transform`, a `var_name` other than
-  `"forecast"`, a forecaster class whose `forecast` has no `truth`
-  parameter, such as `StatespaceForecaster`, or `metrics` that already name
-  a metric `log_score`
+  `"forecast"`, or `metrics` that already name a metric `log_score`, and
+  `TypeError`, as for `batch_size`, when combined with a forecaster class
+  whose `forecast` has no `truth` parameter, such as `StatespaceForecaster`.
+  Before the fit of each window, it raises `ValueError` when the metrics
+  that `per_window_metrics` returns name a metric `log_score`
   ([#102](https://github.com/pymc-labs/pymc-forecast/issues/102)).
-- `truth` raises `ValueError` before predictive sampling, with a message
-  that names the rule that failed, for a model whose `forecast_logp` would
-  be missing or wrong: `forecast` is not a random variable of the model (the
-  `ssoe` models, or any `forecast` computed as a Deterministic); `forecast`
-  is registered without dims, so the truth cannot be aligned to it; PyMC
-  cannot compute the density (a `pm.CustomDist` given only `random=`); the
-  density depends on random variables from outside the model
-  (`pm.Censored`, `pm.CustomDist(dist=...)`, a parameter that is a
+- `truth` raises `HorizonError`, a `ValueError`, before predictive sampling,
+  with a message that names the rule that failed, for a model whose
+  `forecast_logp` would be missing or wrong: `forecast` is not a random
+  variable of the model (the `ssoe` models, or any `forecast` computed as a
+  Deterministic); `forecast` is registered without dims, so the truth cannot
+  be aligned to it; the density depends on random variables from outside the
+  model (`pm.Censored`, `pm.CustomDist(dist=...)`, a parameter that is a
   Deterministic wrapping a random variable), which PyMC would only warn
   about while giving densities wrong by several nats; the density is joint
   over some of the dims of `forecast` (the horizon of a `predict_mvn` model,
   or the series of a multivariate Normal), which the message names; or the
-  model already has a variable named `forecast_logp`. Mixture,
-  zero-inflated and truncated likelihoods are supported. The state-space
-  forecaster and forecast closures are not
+  model already has a variable named `forecast_logp`. A `forecast`
+  distribution that PyMC has no density for, such as a `pm.CustomDist` given
+  only `random=`, raises PyMC's own `NotImplementedError` before predictive
+  sampling. Mixture, zero-inflated and truncated likelihoods are supported.
+  The state-space forecaster and forecast closures are not
   ([#102](https://github.com/pymc-labs/pymc-forecast/issues/102)).
 - `eval_log_score(forecast_logp, *, by=None)` reduces `forecast_logp`, the
   log density of the truth under each sample, to a log score: the
@@ -73,35 +77,38 @@ breaking change, made only in a minor release and called out here.
   `DataArray` over the `by` dims with `by`, which raises the same errors as
   on the other metrics. The score is not negated: higher is better. NumPy
   input takes the sample axis first, and a missing value in `forecast_logp`
-  gives a missing score. Its docstring lists the caveats of the score: few
-  samples, latents on the forecast horizon, and hurdle models
+  gives a missing score. A log density of minus infinity under every sample
+  gives a score of minus infinity. Its docstring lists the caveats of the
+  score: few samples, latents on the forecast horizon, and hurdle models
   ([#102](https://github.com/pymc-labs/pymc-forecast/issues/102)).
 - `forecast` and the `forecast` method of `Forecaster`, `HMCForecaster` and
   `PathfinderForecaster` take `truth`, the ground-truth values over the
   forecast horizon (default `None`, which changes nothing). With it, the
   `predictions` group gains `forecast_logp`: for each draw and each element
-  of `forecast`, the log density of the truth under the model, with the
-  dims and coordinates of `forecast`. The public constant
-  `FORECAST_LOGP_VAR` holds the name, and the output schema page lists it.
-  The `forecast` draws are identical with and without `truth` for the same
-  seed. Labeled truth is aligned to `forecast` by dim name and label
-  (timezone-aware dates match as instants); truth that does not cover every
-  step and batch element exactly, or that is not whole numbers for an
+  of `forecast`, the log density of the truth under the model, with the dims
+  and coordinates of `forecast`. The public constant `FORECAST_LOGP_VAR`
+  holds the name, and the output schema page lists it. For the same seed,
+  the `forecast` draws with and without `truth` are the same up to
+  floating-point rounding. Labeled truth, a `DataArray` or a pandas `Series`
+  or `DataFrame`, is aligned to `forecast` by dim name and label
+  (timezone-aware dates match as instants); the index of a pandas truth
+  holds the `time_future` labels and the columns of a `DataFrame` become
+  `series`. NumPy arrays and lists are positional. Truth that does not cover
+  every step and batch element exactly, or that is not whole numbers for an
   integer-valued `forecast`, raises `ValueError`. A missing truth value
-  gives a missing `forecast_logp`. With `truth`, `forecast_logp` is added
-  to `var_names`, whether the defaults or a list of your own; listing
-  `"forecast_logp"` in `var_names` without `truth` raises `ValueError`
+  gives a missing `forecast_logp`. With `truth`, `forecast_logp` is added to
+  `var_names`, whether the defaults or a list of your own
   ([#102](https://github.com/pymc-labs/pymc-forecast/issues/102)).
 - `backtest` takes a keyword-only `by`, with the same names as
   `evaluate_forecast`. With `by` each value in a result's `metrics` is a
-  `DataArray` over the `by` dims. Each window applies `transform`, checks `by`
-  against the dims of the prediction it returns, scores on `time_future` with
+  `DataArray` over the `by` dims. Without a `transform`, `by` is checked
+  against the dims of the data before any fit; with one, against the dims of
+  the prediction `transform` returns. Each window scores on `time_future` with
   its dates, then renames the scores' `time_future` dim to `step`, with
-  integer coordinates from 1, where step 1 is the first time point after the
-  training data. The name `step` is public API: the new constant `STEP_DIM`
-  holds it, and [docs/schema.md](docs/schema.md) lists it. Scores by step line
-  up across windows whose dates differ, a metric of your own still receives
-  `time_future` with its dates, and kept predictions keep their dates. Nothing
+  integer coordinates from 1; [docs/schema.md](docs/schema.md) defines a step.
+  The name `step` is public API, and the new constant `STEP_DIM` holds it. A
+  metric of your own still receives `time_future` with its dates, and kept
+  predictions keep their dates. Nothing
   is renamed unless `by` names `time_future`. In-sample scores
   (`eval_train=True`) use `by` without `time_future`, and are floats when
   nothing remains. `results_to_dataframe` then returns one row per window and
@@ -117,13 +124,22 @@ breaking change, made only in a minor release and called out here.
   are split at each combination of the `by` coordinates and the metric is
   called on each slice. A metric then returns a `DataArray` over the `by`
   dims, in the order given and with the prediction's coordinates, and
-  `evaluate_forecast` returns a `Dataset` with one variable per metric. A
-  metric of your own, `fn(pred, truth) -> float`, works through
-  `evaluate_forecast(by=...)` unchanged. MASE divides the MAE of every slice
-  by the same pooled scale. `by` raises `ValueError` for an unlabeled
-  prediction, an empty sequence, a sample dim (`chain`, `draw`, `sample`), a
-  name that is not a dim of the prediction and a dim named twice; the message names the offending
-  value and lists the prediction's value dims. Without `by` every metric and
+  `evaluate_forecast` returns a `Dataset` with one variable per metric.
+  `evaluate_forecast(by=...)` calls a metric that has a `by` keyword once
+  with `by`, and splits the data itself for any other metric, so a metric of
+  your own, `fn(pred, truth) -> float`, works there unchanged. MASE with `by`
+  and labeled training data divides the MAE of each slice by the mean
+  seasonal-naive error over `time` and over the dims that `by` does not keep:
+  `by="series"` gives each series its own scale, so the scores are free of
+  each series' units, and `by="time_future"` gives the pooled scale. The
+  training series are matched by label, different labels raise `ValueError`,
+  and a constant training series gets a missing value (NaN). With NumPy
+  training data, MASE divides every slice by the pooled scale, and
+  `mase.scale` stays the pooled scale. `by` raises `ValueError` for an
+  unlabeled prediction, an empty sequence, a sample dim (`chain`, `draw`,
+  `sample`), a name that is not a dim of the prediction and a dim named
+  twice; the message names the offending value and lists the prediction's
+  value dims. Without `by` every metric and
   `evaluate_forecast` return what they returned before, and `crps_empirical`
   is unchanged
   ([#102](https://github.com/pymc-labs/pymc-forecast/issues/102)).

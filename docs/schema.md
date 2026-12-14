@@ -65,8 +65,10 @@ the argument retain the previous output schema.
 `Forecaster`, `HMCForecaster` and `PathfinderForecaster`. Each value is the log
 density (for a count model, the log probability mass) of the truth at that
 element, given the parameters and future latents of that draw. Labeled truth
-is aligned to `forecast` by dim name and label, and a missing truth value
-gives a missing `forecast_logp`. With `truth`, the name is reserved: a
+(a `DataArray`, or a pandas `Series` or `DataFrame`, whose index holds the
+`time_future` labels and whose columns become `series`) is aligned to
+`forecast` by dim name and label; NumPy arrays and lists are positional. A
+missing truth value gives a missing `forecast_logp`. With `truth`, the name is reserved: a
 model body that defines its own `forecast_logp` variable is rejected.
 
 The statespace adapter additionally exposes the latent state trajectories as
@@ -100,11 +102,21 @@ time and series axes.
 
 When `by` names `"time_future"`, {func}`pymc_forecast.backtest` keeps each
 window's scores on a `"step"` dim ({data}`pymc_forecast.STEP_DIM`) in place of
-`time_future`. A step is the position of a forecast time point counted from the
-end of the training data: the `step` coordinates are the integers from 1, where
-step 1 is the first time point after the training data. Step 3 therefore means
-the same thing in every window, so scores line up across windows whose dates
-differ. The predictions a backtest keeps stay on `time_future` with their dates.
+`time_future`, with integer coordinates from 1. A step is the position of a
+time point along `time_future` in the prediction that the window scores.
+
+Without a `transform`, step 1 is the first time point after the window's
+training data. Step 3 therefore means the same thing in every window, so scores
+line up across windows whose dates differ.
+
+A `transform` that drops or aggregates time points changes this: the steps then
+count the time points that `transform` returns, so step 1 is the first of
+those, which need not be the first time point after the training data. A
+`transform` that drops the first test point makes step 1 the second time point
+after the training data, and one that aggregates weeks to months makes step 1
+the first month it returns.
+
+The predictions a backtest keeps stay on `time_future` with their dates.
 
 ## Draw coherence across predictive calls
 
