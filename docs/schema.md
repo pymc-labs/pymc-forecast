@@ -65,8 +65,10 @@ the argument retain the previous output schema.
 `Forecaster`, `HMCForecaster` and `PathfinderForecaster`. Each value is the log
 density (for a count model, the log probability mass) of the truth at that
 element, given the parameters and future latents of that draw. Labeled truth
-is aligned to `forecast` by dim name and label, and a missing truth value
-gives a missing `forecast_logp`. With `truth`, the name is reserved: a
+(a `DataArray`, or a pandas `Series` or `DataFrame`, whose index holds the
+`time_future` labels and whose columns become `series`) is aligned to
+`forecast` by dim name and label; NumPy arrays and lists are positional. A
+missing truth value gives a missing `forecast_logp`. With `truth`, the name is reserved: a
 model body that defines its own `forecast_logp` variable is rejected.
 
 The statespace adapter additionally exposes the latent state trajectories as

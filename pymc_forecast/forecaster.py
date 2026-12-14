@@ -359,12 +359,13 @@ class BaseForecaster(abc.ABC):
             and the predictive sampling.
         progressbar : bool, default False
             Show the predictive sampling progress bar.
-        truth : xarray.DataArray or array_like, optional
+        truth : xarray.DataArray, pandas.Series, pandas.DataFrame or array_like, optional
             Ground-truth values over the forecast horizon. When given, the
             ``predictions`` group also holds ``"forecast_logp"``, the log
             density of the truth under the model for each draw, with the
-            dims and coordinates of ``"forecast"``. A ``DataArray`` is aligned
-            to ``"forecast"`` by dim name and label; other input is
+            dims and coordinates of ``"forecast"``. A ``DataArray``, a
+            ``pandas.Series`` or a ``pandas.DataFrame`` is aligned to
+            ``"forecast"`` by dim name and label; NumPy arrays and lists are
             positional. :func:`pymc_forecast.prediction.forecast` gives the
             rules on coverage, missing values and count models, and lists the
             kinds of model that are rejected before sampling. The state-space

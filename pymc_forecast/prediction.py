@@ -454,15 +454,21 @@ def _sample_predictive(
 def _aligned_truth(truth, model: pm.Model, dims: tuple[str, ...]) -> np.ndarray:
     """The values of ``truth`` in the dim order and labels of ``"forecast"``.
 
-    A ``DataArray`` must have exactly the forecast's dims. It is transposed to
-    their order and reordered to the model's labels on each dim that both
-    label; ``pm.logp`` does no alignment of its own. Other input is
-    positional. Either way the result must have the forecast's shape: the
-    truth covers every step and batch element, and nothing is broadcast.
+    A ``pandas.Series`` or ``DataFrame`` is first converted with
+    :func:`~pymc_forecast.data.as_dataarray`, its index renamed to
+    ``"time_future"``, so its labels are checked like those of a
+    ``DataArray``. A ``DataArray`` must have exactly the forecast's dims. It
+    is transposed to their order and reordered to the model's labels on each
+    dim that both label; ``pm.logp`` does no alignment of its own. NumPy
+    arrays and lists are positional. Either way the result must have the
+    forecast's shape: the truth covers every step and batch element, and
+    nothing is broadcast.
     """
     import pandas as pd
 
     shape = tuple(int(model.dim_lengths[dim].eval()) for dim in dims)
+    if isinstance(truth, pd.Series | pd.DataFrame):
+        truth = as_dataarray(truth).rename({TIME_DIM: FUTURE_DIM})
     if isinstance(truth, xr.DataArray):
         if set(truth.dims) != set(dims):
             msg = f"truth dims {truth.dims} must be the forecast dims {dims}, in any order"
@@ -686,14 +692,19 @@ def forecast(
         Seed for thinning and predictive sampling.
     progressbar : bool, default False
         Show the sampling progress bar.
-    truth : xarray.DataArray or array_like, optional
+    truth : xarray.DataArray, pandas.Series, pandas.DataFrame or array_like, optional
         Ground-truth values over the forecast horizon, to record
         ``"forecast_logp"``. A ``DataArray`` must have exactly the dims of
         ``"forecast"`` (``"time_future"`` and the batch dims of ``data``) and,
         on each labeled dim, the same labels in any order; it is aligned to
-        ``"forecast"`` by dim name and label. Other input is positional and
-        must have the shape of ``"forecast"`` without the sample dims. Nothing
-        is broadcast. A missing value (``NaN``) gives a missing
+        ``"forecast"`` by dim name and label. A ``pandas.Series`` or
+        ``DataFrame`` is aligned the same way after
+        :func:`~pymc_forecast.data.as_dataarray`: its index holds the
+        ``"time_future"`` labels and the columns of a ``DataFrame`` become
+        ``"series"``, so for a model whose batch dim has another name, pass a
+        ``DataArray``. NumPy arrays and lists are positional and must have the
+        shape of ``"forecast"`` without the sample dims. Nothing is
+        broadcast. A missing value (``NaN``) gives a missing
         ``"forecast_logp"`` there. For an integer-valued ``"forecast"`` (a
         count model) every other value must be a whole number. ``None`` (the
         default) records no density.

@@ -134,14 +134,16 @@ PANEL_WEEKS = pd.date_range("2026-01-04", periods=7, freq="W-SUN", tz="Europe/Am
 
 
 def _panel_model(covariates, data=None):
-    """Constant level and noise scale per series, Normal noise."""
+    """Constant level and noise scale per series, Normal noise. The series dim
+    is the data's second dim, whatever its name."""
     h = Horizon.from_data(covariates, data)
-    level = pm.Normal("level", dims="series")
-    sigma = pm.HalfNormal("sigma", dims="series")
+    series_dim = h.data.dims[1]
+    level = pm.Normal("level", dims=series_dim)
+    sigma = pm.HalfNormal("sigma", dims=series_dim)
     predict(
         h,
         lambda loc: pm.Normal.dist(loc, sigma),
-        pt.broadcast_to(level, (h.duration, h.data.sizes["series"])),
+        pt.broadcast_to(level, (h.duration, h.data.sizes[series_dim])),
     )
 
 
@@ -198,6 +200,48 @@ def test_panel_truth_is_matched_to_the_forecast_by_label():
     assert logp.get_index("time_future").equals(PANEL_WEEKS[4:])
     expected = _panel_log_density(posterior, truth)
     np.testing.assert_allclose(logp.values, expected, rtol=0, atol=1e-12)
+
+
+def _normal_level_model():
+    return _level_model(lambda mu, sigma: pm.Normal.dist(mu, sigma))
+
+
+def test_series_truth_with_the_labels_of_training_rows_raises():
+    *inputs, _ = _level_inputs()
+    truth = pd.Series([0.0, 2.0, 1.0], index=[1, 2, 3])
+    with pytest.raises(ValueError, match="must match along 'time_future'"):
+        _predictions(_normal_level_model(), *inputs, truth=truth)
+
+
+def test_series_truth_in_another_order_is_matched_by_label():
+    *inputs, _ = _level_inputs()
+    labels = [6, 5, 4]
+    series = pd.Series([1.0, 2.0, 0.0], index=labels)
+    labeled = xr.DataArray([1.0, 2.0, 0.0], dims="time_future", coords={"time_future": labels})
+    from_series = _predictions(_normal_level_model(), *inputs, truth=series)
+    from_labeled = _predictions(_normal_level_model(), *inputs, truth=labeled)
+    xr.testing.assert_identical(from_series["forecast_logp"], from_labeled["forecast_logp"])
+
+
+def test_dataframe_truth_is_matched_to_the_forecast_by_label():
+    # The rows and the columns are in another order than the model's.
+    data, covariates, posterior, truth = _panel_inputs()
+    frame = pd.DataFrame(truth.values, index=PANEL_WEEKS[4:], columns=SERIES)
+    frame = frame.iloc[[2, 0, 1]][["west", "north", "south"]]
+    logp = _predictions(_panel_model, data, covariates, posterior, truth=frame)["forecast_logp"]
+    expected = _panel_log_density(posterior, truth)
+    np.testing.assert_allclose(logp.values, expected, rtol=0, atol=1e-12)
+
+
+def test_dataframe_truth_for_a_series_dim_with_another_name_raises():
+    # The columns of a DataFrame become "series"; a model whose series dim has
+    # another name needs a DataArray truth.
+    data, covariates, posterior, truth = _panel_inputs()
+    inputs = (data.rename(series="region"), covariates, posterior.rename(series="region"))
+    frame = pd.DataFrame(truth.values, index=PANEL_WEEKS[4:], columns=SERIES)
+    expected = r"\('time_future', 'series'\) must be the forecast dims \('time_future', 'region'\)"
+    with pytest.raises(ValueError, match=expected):
+        _predictions(_panel_model, *inputs, truth=frame)
 
 
 class HandBuiltPosteriorForecaster(BaseForecaster):
