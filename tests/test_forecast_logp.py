@@ -385,11 +385,6 @@ class TestVarNames:
         pred = _predictions(random_walk_model, *inputs, var_names=["forecast"], truth=truth)
         assert set(pred.data_vars) == {"forecast", "forecast_logp"}
 
-    def test_forecast_logp_in_var_names_without_truth_raises(self):
-        *inputs, _ = _random_walk_inputs()
-        with pytest.raises(ValueError, match="truth"):
-            _predictions(random_walk_model, *inputs, var_names=["forecast", "forecast_logp"])
-
 
 def _ssoe_model(covariates, data=None):
     """Identity SSOE recursion: ``forecast`` is a Deterministic of the recursion."""
@@ -448,10 +443,6 @@ def _forecast_logp_named_model(covariates, data=None):
     predict(h, lambda mu: pm.Normal.dist(mu, sigma), level * pt.ones(h.duration))
 
 
-def _normal_draws(mu, sigma, rng=None, size=None):
-    return rng.normal(mu, sigma, size=size)
-
-
 def _normal_graph(mu, sigma, size):
     return pm.Normal.dist(mu, sigma, size=size)
 
@@ -462,11 +453,6 @@ def _normal_graph(mu, sigma, size):
         pytest.param(_ssoe_model, "not a random variable of the model", id="ssoe"),
         pytest.param(
             _forecast_without_dims_model, "registered without dims", id="forecast-without-dims"
-        ),
-        pytest.param(
-            _level_model(lambda mu, sigma: pm.CustomDist.dist(mu, sigma, random=_normal_draws)),
-            "cannot be computed",
-            id="random-only-custom-dist",
         ),
         pytest.param(
             _level_model(

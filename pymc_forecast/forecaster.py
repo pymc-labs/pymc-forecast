@@ -348,8 +348,7 @@ class BaseForecaster(abc.ABC):
             name); ``None`` uses the defaults of
             :func:`pymc_forecast.prediction.forecast`, plus
             ``"forecast_logp"`` when ``truth`` is given. With ``truth``,
-            ``"forecast_logp"`` is added to a list of your own too; listing
-            ``"forecast_logp"`` without ``truth`` raises ``ValueError``.
+            ``"forecast_logp"`` is added to a list of your own too.
         batch_size : int, optional
             Maximum posterior draws (per chain) per predictive pass, bounding
             the working memory on very wide panels; ``None`` runs a single
@@ -387,8 +386,7 @@ class BaseForecaster(abc.ABC):
             If not exactly one of ``covariates``, ``horizon``, ``future_index``
             and ``future_covariates`` is given; if both ``posterior`` and
             ``num_samples`` are given; if ``batch_size`` is not positive;
-            (HMC/Pathfinder) if ``num_samples`` is not positive; if
-            ``var_names`` lists ``"forecast_logp"`` without ``truth``; or if
+            (HMC/Pathfinder) if ``num_samples`` is not positive; or if
             ``truth`` breaks the rules of
             :func:`pymc_forecast.prediction.forecast`, including ``truth``
             for a kind of model it rejects.

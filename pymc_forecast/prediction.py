@@ -493,22 +493,15 @@ def _aligned_truth(truth, model: pm.Model, dims: tuple[str, ...]) -> np.ndarray:
 def _forecast_log_density(model: pm.Model, rv, value: np.ndarray, dims: tuple[str, ...]):
     """The log density of ``value`` under ``rv``, the model's ``"forecast"`` variable.
 
-    Raises ``ValueError``, naming the rule, when PyMC cannot compute it, when
-    it is joint over some of ``dims`` (the dims of ``rv``) instead of one value
-    per element, or when it depends on random variables the model does not
-    register. PyMC
-    derives some densities (``Censored``, ``CustomDist(dist=...)``) from a
-    cloned graph whose copies of the model's variables would be drawn afresh
-    in predictive sampling instead of taken from the posterior.
+    Raises ``ValueError``, naming the rule, when it is joint over some of
+    ``dims`` (the dims of ``rv``) instead of one value per element, or when
+    it depends on random variables the model does not register. PyMC derives
+    some densities (``Censored``, ``CustomDist(dist=...)``) from a cloned
+    graph whose copies of the model's variables would be drawn afresh in
+    predictive sampling instead of taken from the posterior. When PyMC has no
+    density for the distribution, its own ``NotImplementedError`` propagates.
     """
-    try:
-        logp = pm.logp(rv, value, warn_rvs=False)
-    except NotImplementedError as err:
-        msg = (
-            f"the log density of '{FORECAST_VAR}' cannot be computed: PyMC has no logp "
-            f"for its distribution (for example a CustomDist given only random=). {err}"
-        )
-        raise ValueError(msg) from err
+    logp = pm.logp(rv, value, warn_rvs=False)
     if logp.ndim != rv.ndim:
         # A multivariate distribution's support dims are its last dims, and its
         # log density has one value for each element of the dims before them.
@@ -631,8 +624,6 @@ def forecast(
     - ``"forecast"`` is registered without dims, or with an unnamed dim, so
       the truth cannot be aligned to it (only a hand-written model can do
       this: :func:`~pymc_forecast.model.predict` always sets the dims);
-    - PyMC cannot compute its density, as for a ``pm.CustomDist`` given only
-      ``random=``;
     - its density depends on random variables from outside the model, as for
       ``pm.Censored``, ``pm.CustomDist(dist=...)``, or a parameter that is a
       ``pm.Deterministic`` wrapping a random variable;
@@ -677,8 +668,7 @@ def forecast(
         ``"forecast_logp"`` when ``truth`` is given. On very wide panels,
         restricting this to ``["forecast"]`` also shrinks the result's memory
         footprint. With ``truth``, ``"forecast_logp"`` is added to a list of
-        your own too; listing ``"forecast_logp"`` without ``truth`` raises
-        ``ValueError``.
+        your own too.
     batch_size : int, optional
         Maximum posterior draws (per chain) per predictive pass. When set,
         the posterior is processed in consecutive blocks of at most this many
@@ -741,18 +731,18 @@ def forecast(
         ``truth`` does not cover every step and batch element of
         ``"forecast"`` exactly (other dims, other or duplicated labels, or
         another shape), if it holds a value that is not a whole number for an
-        integer-valued ``"forecast"``, if ``var_names`` lists
-        ``"forecast_logp"`` without ``truth``, or if ``truth`` is given for a
-        kind of model listed above as rejected. Each is raised before
-        predictive sampling starts.
+        integer-valued ``"forecast"``, or if ``truth`` is given for a kind of
+        model listed above as rejected. Each is raised before predictive
+        sampling starts.
     TypeError
         If ``posterior`` has no ``posterior`` group.
+    NotImplementedError
+        Raised by PyMC before predictive sampling, if ``truth`` is given and
+        PyMC has no density for the distribution of ``"forecast"``, as for a
+        ``pm.CustomDist`` given only ``random=``.
     """
     if var_names is not None:
         var_names = list(var_names)
-        if truth is None and FORECAST_LOGP_VAR in var_names:
-            msg = f"var_names lists {FORECAST_LOGP_VAR!r}, which needs truth="
-            raise ValueError(msg)
     model = build_model(model_fn, data, covariates)
     if FORECAST_VAR not in model.named_vars:
         msg = (

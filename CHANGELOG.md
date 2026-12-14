@@ -30,8 +30,7 @@ breaking change, made only in a minor release and called out here.
   that names the rule that failed, for a model whose `forecast_logp` would
   be missing or wrong: `forecast` is not a random variable of the model (the
   `ssoe` models, or any `forecast` computed as a Deterministic); `forecast`
-  is registered without dims, so the truth cannot be aligned to it; PyMC
-  cannot compute the density (a `pm.CustomDist` given only `random=`); the
+  is registered without dims, so the truth cannot be aligned to it; the
   density depends on random variables from outside the model
   (`pm.Censored`, `pm.CustomDist(dist=...)`, a parameter that is a
   Deterministic wrapping a random variable), which PyMC would only warn
@@ -69,8 +68,7 @@ breaking change, made only in a minor release and called out here.
   step and batch element exactly, or that is not whole numbers for an
   integer-valued `forecast`, raises `ValueError`. A missing truth value
   gives a missing `forecast_logp`. With `truth`, `forecast_logp` is added
-  to `var_names`, whether the defaults or a list of your own; listing
-  `"forecast_logp"` in `var_names` without `truth` raises `ValueError`
+  to `var_names`, whether the defaults or a list of your own
   ([#102](https://github.com/pymc-labs/pymc-forecast/issues/102)).
 - `backtest` takes a keyword-only `by`, with the same names as
   `evaluate_forecast`. With `by` each value in a result's `metrics` is a
