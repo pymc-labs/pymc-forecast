@@ -12,7 +12,9 @@ real time coords. With ``by``, each window's scores are kept by named dims;
 scores by ``time_future`` come back on a ``step`` dim, which
 :data:`~pymc_forecast.data.STEP_DIM` defines. With ``log_score=True``, each
 window also gets a log score from the model's own density at the window's
-truth.
+truth. With ``keep_predictions=True``, each result keeps its prediction and
+the truth it was scored against, so probability integral transform (PIT)
+values can be computed for every window and pooled.
 """
 
 import inspect
@@ -108,6 +110,14 @@ class BacktestResult:
         :func:`~pymc_forecast.metrics.eval_log_score` on it reproduces the
         window's ``"log_score"``, and with another ``by`` rescores the window
         without a refit.
+    truth : xarray.DataArray, optional
+        The truth the window's ``prediction`` was scored against (``None``
+        unless ``keep_predictions=True``): the test rows of ``data`` renamed to
+        ``time_future``, with its dates, or with a ``transform`` the truth that
+        ``transform`` returns. It is aligned with ``prediction`` by
+        coordinates, so :func:`~pymc_forecast.metrics.pit` on the two gives
+        the window's probability integral transform (PIT) values, which can be
+        pooled over the windows.
     """
 
     t0: int
@@ -120,6 +130,7 @@ class BacktestResult:
     train_metrics: dict[str, float | xr.DataArray] = field(default_factory=dict)
     prediction: xr.DataArray | None = None
     forecast_logp: xr.DataArray | None = None
+    truth: xr.DataArray | None = None
 
 
 def _resolve_window_type(window_type: WindowType | None, train_window: int | None) -> WindowType:
@@ -759,8 +770,11 @@ def backtest(
         Also score the in-sample posterior predictive of each window.
     keep_predictions : bool, default False
         Keep each window's (transformed) forecast samples on the result, on
-        ``time_future`` with its dates, also with ``by``. With
-        ``log_score=True``, also keep each window's ``forecast_logp``.
+        ``time_future`` with its dates, also with ``by``, and the truth they
+        were scored against as ``truth``, after ``transform`` and aligned with
+        the prediction by coordinates, so that
+        :func:`~pymc_forecast.metrics.pit` can be computed for every window.
+        With ``log_score=True``, also keep each window's ``forecast_logp``.
     random_seed : int, sequence of int, SeedSequence, Generator or None, optional
         Base seed. Each window gets a child ``numpy.random.SeedSequence``,
         spawned from ``SeedSequence(random_seed)``, or by the ``spawn`` method
@@ -991,6 +1005,7 @@ def backtest(
                 train_metrics=train_scores,
                 prediction=pred if keep_predictions else None,
                 forecast_logp=window.forecast_logp if keep_predictions else None,
+                truth=truth if keep_predictions else None,
             )
         )
     return results
@@ -1019,7 +1034,7 @@ def results_to_dataframe(results: list[BacktestResult]):
         given (with ``by``), then ``num_samples``, ``train_walltime``,
         ``test_walltime``, then one per metric (``log_score`` among them with
         ``log_score=True``) and one ``train_<name>`` per in-sample metric;
-        ``prediction`` and ``forecast_logp`` are not included.
+        ``prediction``, ``truth`` and ``forecast_logp`` are not included.
     """
     import pandas as pd
 
