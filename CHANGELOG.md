@@ -23,24 +23,25 @@ breaking change, made only in a minor release and called out here.
   `"forecast"`, or `metrics` that already name a metric `log_score`, and
   `TypeError`, as for `batch_size`, when combined with a forecaster class
   whose `forecast` has no `truth` parameter, such as `StatespaceForecaster`.
-  Before the fit of each window, it raises
-  `ValueError` when the metrics that `per_window_metrics` returns name a
-  metric `log_score`
+  Before the fit of each window, it raises `ValueError` when the metrics
+  that `per_window_metrics` returns name a metric `log_score`
   ([#102](https://github.com/pymc-labs/pymc-forecast/issues/102)).
 - `truth` raises `HorizonError`, a `ValueError`, before predictive sampling,
-  with a message that names the rule that failed, for a model whose `forecast_logp` would
-  be missing or wrong: `forecast` is not a random variable of the model (the
-  `ssoe` models, or any `forecast` computed as a Deterministic); `forecast`
-  is registered without dims, so the truth cannot be aligned to it; the
-  density depends on random variables from outside the model
-  (`pm.Censored`, `pm.CustomDist(dist=...)`, a parameter that is a
+  with a message that names the rule that failed, for a model whose
+  `forecast_logp` would be missing or wrong: `forecast` is not a random
+  variable of the model (the `ssoe` models, or any `forecast` computed as a
+  Deterministic); `forecast` is registered without dims, so the truth cannot
+  be aligned to it; the density depends on random variables from outside the
+  model (`pm.Censored`, `pm.CustomDist(dist=...)`, a parameter that is a
   Deterministic wrapping a random variable), which PyMC would only warn
   about while giving densities wrong by several nats; the density is joint
   over some of the dims of `forecast` (the horizon of a `predict_mvn` model,
   or the series of a multivariate Normal), which the message names; or the
-  model already has a variable named `forecast_logp`. Mixture,
-  zero-inflated and truncated likelihoods are supported. The state-space
-  forecaster and forecast closures are not
+  model already has a variable named `forecast_logp`. A `forecast`
+  distribution that PyMC has no density for, such as a `pm.CustomDist` given
+  only `random=`, raises PyMC's own `NotImplementedError` before predictive
+  sampling. Mixture, zero-inflated and truncated likelihoods are supported.
+  The state-space forecaster and forecast closures are not
   ([#102](https://github.com/pymc-labs/pymc-forecast/issues/102)).
 - `eval_log_score(forecast_logp, *, by=None)` reduces `forecast_logp`, the
   log density of the truth under each sample, to a log score: the
@@ -50,26 +51,26 @@ breaking change, made only in a minor release and called out here.
   on the other metrics. The score is not negated: higher is better. NumPy
   input takes the sample axis first, and a missing value in `forecast_logp`
   gives a missing score. A log density of minus infinity under every sample
-  gives a score of minus infinity. Its docstring lists the caveats of the score: few
-  samples, latents on the forecast horizon, and hurdle models
+  gives a score of minus infinity. Its docstring lists the caveats of the
+  score: few samples, latents on the forecast horizon, and hurdle models
   ([#102](https://github.com/pymc-labs/pymc-forecast/issues/102)).
 - `forecast` and the `forecast` method of `Forecaster`, `HMCForecaster` and
   `PathfinderForecaster` take `truth`, the ground-truth values over the
   forecast horizon (default `None`, which changes nothing). With it, the
   `predictions` group gains `forecast_logp`: for each draw and each element
-  of `forecast`, the log density of the truth under the model, with the
-  dims and coordinates of `forecast`. The public constant
-  `FORECAST_LOGP_VAR` holds the name, and the output schema page lists it.
-  For the same seed, the `forecast` draws with and without `truth` are the
-  same up to floating-point rounding. Labeled truth, a `DataArray` or a pandas `Series` or `DataFrame`, is
-  aligned to `forecast` by dim name and label (timezone-aware dates match as
-  instants); the index of a pandas truth holds the `time_future` labels and
-  the columns of a `DataFrame` become `series`. NumPy arrays and lists are
-  positional. Truth that does not cover every
-  step and batch element exactly, or that is not whole numbers for an
+  of `forecast`, the log density of the truth under the model, with the dims
+  and coordinates of `forecast`. The public constant `FORECAST_LOGP_VAR`
+  holds the name, and the output schema page lists it. For the same seed,
+  the `forecast` draws with and without `truth` are the same up to
+  floating-point rounding. Labeled truth, a `DataArray` or a pandas `Series`
+  or `DataFrame`, is aligned to `forecast` by dim name and label
+  (timezone-aware dates match as instants); the index of a pandas truth
+  holds the `time_future` labels and the columns of a `DataFrame` become
+  `series`. NumPy arrays and lists are positional. Truth that does not cover
+  every step and batch element exactly, or that is not whole numbers for an
   integer-valued `forecast`, raises `ValueError`. A missing truth value
-  gives a missing `forecast_logp`. With `truth`, `forecast_logp` is added
-  to `var_names`, whether the defaults or a list of your own
+  gives a missing `forecast_logp`. With `truth`, `forecast_logp` is added to
+  `var_names`, whether the defaults or a list of your own
   ([#102](https://github.com/pymc-labs/pymc-forecast/issues/102)).
 - `backtest` takes a keyword-only `by`, with the same names as
   `evaluate_forecast`. With `by` each value in a result's `metrics` is a
