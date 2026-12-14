@@ -32,8 +32,11 @@ class HorizonError(PymcForecastError, ValueError):
     coords, horizon helpers used outside a model build, misuse of ``.dist()``
     or ``Prior`` observation/noise specs, reserved predictive-output names
     (``mu``, ``expected_observation``, ...) already defined in the model,
-    multivariate data passed to ``predict_mvn``, or a model without the
-    expected ``obs``/future variables.
+    multivariate data passed to ``predict_mvn``, a model without the
+    expected ``obs``/future variables, or, given the ground truth as
+    ``forecast(..., truth=...)``, a model whose ``forecast`` has no log
+    density per element built from the model's own variables, or that
+    already defines ``forecast_logp``.
     """
 
 

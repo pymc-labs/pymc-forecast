@@ -284,6 +284,7 @@ class BaseForecaster(abc.ABC):
         batch_size: int | None = None,
         random_seed=None,
         progressbar: bool = False,
+        truth=None,
     ):
         """Sample forecasts beyond the training window.
 
@@ -345,7 +346,9 @@ class BaseForecaster(abc.ABC):
         var_names : sequence of str, optional
             Variables to record (a bare string is not accepted as a single
             name); ``None`` uses the defaults of
-            :func:`pymc_forecast.prediction.forecast`.
+            :func:`pymc_forecast.prediction.forecast`, plus
+            ``"forecast_logp"`` when ``truth`` is given. With ``truth``,
+            ``"forecast_logp"`` is added to a list of your own too.
         batch_size : int, optional
             Maximum posterior draws (per chain) per predictive pass, bounding
             the working memory on very wide panels; ``None`` runs a single
@@ -355,13 +358,25 @@ class BaseForecaster(abc.ABC):
             and the predictive sampling.
         progressbar : bool, default False
             Show the predictive sampling progress bar.
+        truth : xarray.DataArray, pandas.Series, pandas.DataFrame or array_like, optional
+            Ground-truth values over the forecast horizon. When given, the
+            ``predictions`` group also holds ``"forecast_logp"``, the log
+            density of the truth under the model for each draw, with the
+            dims and coordinates of ``"forecast"``. A ``DataArray``, a
+            ``pandas.Series`` or a ``pandas.DataFrame`` is aligned to
+            ``"forecast"`` by dim name and label; NumPy arrays and lists are
+            positional. :func:`pymc_forecast.prediction.forecast` gives the
+            rules on coverage, missing values and count models, and lists the
+            kinds of model that are rejected before sampling. The state-space
+            forecaster does not take ``truth``.
 
         Returns
         -------
         xarray.DataTree or arviz.InferenceData
             Result of ``pm.sample_posterior_predictive`` (a DataTree with
             current PyMC/ArviZ, InferenceData with older releases), with a
-            ``predictions`` group carrying ``time_future`` coords.
+            ``predictions`` group carrying ``time_future`` coords, and
+            ``"forecast_logp"`` when ``truth`` is given.
 
         Raises
         ------
@@ -370,8 +385,11 @@ class BaseForecaster(abc.ABC):
         ValueError
             If not exactly one of ``covariates``, ``horizon``, ``future_index``
             and ``future_covariates`` is given; if both ``posterior`` and
-            ``num_samples`` are given; if ``batch_size`` is not positive; or
-            (HMC/Pathfinder) if ``num_samples`` is not positive.
+            ``num_samples`` are given; if ``batch_size`` is not positive;
+            (HMC/Pathfinder) if ``num_samples`` is not positive; or if
+            ``truth`` breaks the rules of
+            :func:`pymc_forecast.prediction.forecast` on coverage, labels and
+            count models.
         pymc_forecast.exceptions.AlignmentError
             If ``horizon`` or ``future_index`` is given for a model fit with
             covariates; if ``horizon`` is negative, not an integer, or the
@@ -387,7 +405,9 @@ class BaseForecaster(abc.ABC):
             declares without dims. ``"time"`` must match the training window,
             not ``"time_future"``. The posterior is not reindexed.
         pymc_forecast.exceptions.HorizonError
-            If the resulting horizon is empty (e.g. ``horizon=0``).
+            If the resulting horizon is empty (e.g. ``horizon=0``), or if
+            ``truth`` is given for a kind of model that
+            :func:`pymc_forecast.prediction.forecast` rejects.
         TypeError
             If ``posterior`` has no ``posterior`` group.
         """
@@ -427,6 +447,7 @@ class BaseForecaster(abc.ABC):
             batch_size=batch_size,
             random_seed=random_seed,
             progressbar=progressbar,
+            truth=truth,
         )
 
     def predict_in_sample(
