@@ -54,11 +54,13 @@ from pymc_forecast.metrics import (
     eval_coverage,
     eval_crps,
     eval_interval_score,
+    eval_log_score,
     eval_mae,
     eval_pinball,
     eval_rmse,
     evaluate_forecast,
     make_mase,
+    pit,
 )
 from pymc_forecast.model import (
     EXPECTED_OBSERVATION_FORECAST_VAR,
@@ -74,6 +76,7 @@ from pymc_forecast.model import (
     predict,
 )
 from pymc_forecast.prediction import (
+    FORECAST_LOGP_VAR,
     forecast,
     predict_in_sample,
     prediction_samples,
@@ -91,6 +94,7 @@ __all__ = [
     "DRAW_DIM",
     "EXPECTED_OBSERVATION_FORECAST_VAR",
     "EXPECTED_OBSERVATION_VAR",
+    "FORECAST_LOGP_VAR",
     "FORECAST_VAR",
     "FUTURE_DIM",
     "MU_FORECAST_VAR",
@@ -129,6 +133,7 @@ __all__ = [
     "eval_coverage",
     "eval_crps",
     "eval_interval_score",
+    "eval_log_score",
     "eval_mae",
     "eval_pinball",
     "eval_rmse",
@@ -144,6 +149,7 @@ __all__ = [
     "markov_series",
     "null_covariates",
     "periodic_repeat",
+    "pit",
     "predict",
     "predict_in_sample",
     "predict_mvn",
