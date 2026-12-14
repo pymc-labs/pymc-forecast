@@ -14,11 +14,10 @@ breaking change, made only in a minor release and called out here.
   against the dims of the data before any fit; with one, against the dims of
   the prediction `transform` returns. Each window scores on `time_future` with
   its dates, then renames the scores' `time_future` dim to `step`, with
-  integer coordinates from 1, where step 1 is the first time point after the
-  training data. The name `step` is public API: the new constant `STEP_DIM`
-  holds it, and [docs/schema.md](docs/schema.md) lists it. Scores by step line
-  up across windows whose dates differ, a metric of your own still receives
-  `time_future` with its dates, and kept predictions keep their dates. Nothing
+  integer coordinates from 1; [docs/schema.md](docs/schema.md) defines a step.
+  The name `step` is public API, and the new constant `STEP_DIM` holds it. A
+  metric of your own still receives `time_future` with its dates, and kept
+  predictions keep their dates. Nothing
   is renamed unless `by` names `time_future`. In-sample scores
   (`eval_train=True`) use `by` without `time_future`, and are floats when
   nothing remains. `results_to_dataframe` then returns one row per window and

@@ -9,8 +9,8 @@ supported — ``"expanding"`` (train from the start of history) and
 numpyro_forecast / Pyro. Windows are positional (integer) slices along
 ``"time"``: results carry integer split points and the predictions keep their
 real time coords. With ``by``, each window's scores are kept by named dims;
-scores by ``time_future`` come back on a ``step`` dim counted from 1, so
-windows whose dates differ line up.
+scores by ``time_future`` come back on a ``step`` dim, which
+:data:`~pymc_forecast.data.STEP_DIM` defines.
 """
 
 import inspect
@@ -81,8 +81,7 @@ class BacktestResult:
     metrics : dict
         Metric name → value on the test window: a ``float``, or with ``by`` an
         ``xarray.DataArray`` over the ``by`` dims, with ``time_future``
-        replaced by ``step`` (integer coordinates from 1, where step 1 is the
-        first time point after the training data).
+        replaced by ``step`` (see :data:`~pymc_forecast.data.STEP_DIM`).
     train_metrics : dict, optional
         Metric name → in-sample value; empty unless ``eval_train=True``.
         Defaults to an empty dict. A ``float``, or with ``by`` an
@@ -439,8 +438,8 @@ def _window_scores(
 ) -> dict[str, float | xr.DataArray]:
     """Score one window, with each score by ``by`` on ``step`` instead of ``time_future``.
 
-    The metrics see ``time_future`` with its dates; only the result is renamed,
-    with integer coordinates from 1.
+    The metrics see ``time_future`` with its dates; only the result is renamed
+    (``STEP_DIM`` in ``pymc_forecast.data`` defines a step).
     """
     if by is None:
         return evaluate_forecast(pred, truth, metrics=metrics)
@@ -675,13 +674,12 @@ def backtest(
         ``time_future`` in place of ``time``, before any fit. With one, each
         window applies ``transform`` and checks ``by`` against the dims of the
         prediction it returns. Each window scores on ``time_future`` with its
-        dates, and then renames the scores' ``time_future`` dim to ``step``
-        (:data:`~pymc_forecast.data.STEP_DIM`), with integer coordinates from
-        1: step 1 is the first time point after the training data, so step 3
-        means the same thing in every window. A metric of
-        your own therefore receives ``time_future`` with real dates, never
-        ``step``. Nothing is renamed unless ``by`` names ``time_future``. A
-        shorter final window has fewer steps. In-sample scores
+        dates, and then renames the scores' ``time_future`` dim to ``step``,
+        with integer coordinates from 1 (see
+        :data:`~pymc_forecast.data.STEP_DIM`). A metric of your own therefore
+        receives ``time_future`` with real dates, never ``step``. Nothing is
+        renamed unless ``by`` names ``time_future``. A shorter final window
+        has fewer steps. In-sample scores
         (``eval_train=True``) use ``by`` without ``time_future``, and are
         ``float`` when nothing remains.
 
@@ -853,7 +851,8 @@ def results_to_dataframe(results: list[BacktestResult]):
     One row per window: split points, walltimes, one column per metric, and
     ``train_``-prefixed columns for in-sample metrics when present. For
     results of ``backtest(by=...)``, one row per window and per combination of
-    the ``by`` coordinates (``step`` in place of ``time_future``); a shorter
+    the ``by`` coordinates (``step`` in place of ``time_future``, see
+    :data:`~pymc_forecast.data.STEP_DIM`); a shorter
     final window has fewer step rows, with no padding by missing values, and
     an in-sample value repeats on each step row of its window.
 
