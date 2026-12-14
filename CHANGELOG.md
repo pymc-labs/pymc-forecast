@@ -33,13 +33,22 @@ breaking change, made only in a minor release and called out here.
   are split at each combination of the `by` coordinates and the metric is
   called on each slice. A metric then returns a `DataArray` over the `by`
   dims, in the order given and with the prediction's coordinates, and
-  `evaluate_forecast` returns a `Dataset` with one variable per metric. A
-  metric of your own, `fn(pred, truth) -> float`, works through
-  `evaluate_forecast(by=...)` unchanged. MASE divides the MAE of every slice
-  by the same pooled scale. `by` raises `ValueError` for an unlabeled
-  prediction, an empty sequence, a sample dim (`chain`, `draw`, `sample`), a
-  name that is not a dim of the prediction and a dim named twice; the message names the offending
-  value and lists the prediction's value dims. Without `by` every metric and
+  `evaluate_forecast` returns a `Dataset` with one variable per metric.
+  `evaluate_forecast(by=...)` calls a metric that has a `by` keyword once
+  with `by`, and splits the data itself for any other metric, so a metric of
+  your own, `fn(pred, truth) -> float`, works there unchanged. MASE with `by`
+  and labeled training data divides the MAE of each slice by the mean
+  seasonal-naive error over `time` and over the dims that `by` does not keep:
+  `by="series"` gives each series its own scale, so the scores are free of
+  each series' units, and `by="time_future"` gives the pooled scale. The
+  training series are matched by label, different labels raise `ValueError`,
+  and a constant training series gets a missing value (NaN). With NumPy
+  training data, MASE divides every slice by the pooled scale, and
+  `mase.scale` stays the pooled scale. `by` raises `ValueError` for an
+  unlabeled prediction, an empty sequence, a sample dim (`chain`, `draw`,
+  `sample`), a name that is not a dim of the prediction and a dim named
+  twice; the message names the offending value and lists the prediction's
+  value dims. Without `by` every metric and
   `evaluate_forecast` return what they returned before, and `crps_empirical`
   is unchanged
   ([#102](https://github.com/pymc-labs/pymc-forecast/issues/102)).
