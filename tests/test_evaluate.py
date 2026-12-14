@@ -1,11 +1,13 @@
 import copy
 import functools
+import re
 
 import numpy as np
 import pandas as pd
 import pytest
 import xarray as xr
 from example_models import linear_model, make_trend_data
+from scipy import stats
 
 from pymc_forecast.evaluate import (
     BacktestResult,
@@ -16,11 +18,14 @@ from pymc_forecast.evaluate import (
 from pymc_forecast.exceptions import AlignmentError, BacktestWindowError
 from pymc_forecast.fit import draw_posterior, fit_vi
 from pymc_forecast.forecaster import Forecaster
-from pymc_forecast.metrics import eval_mae, make_mase
+from pymc_forecast.metrics import eval_log_score, eval_mae, make_mase, pit
 from pymc_forecast.prediction import forecast, predict_in_sample
 
 SEED = 321
 FAST = {"num_steps": 1_500}
+THREE_STEP_WINDOWS = dict(
+    min_train_window=10, test_window=3, stride=3, num_samples=20, random_seed=SEED
+)
 
 
 def window_list(duration, **kwargs):
@@ -263,7 +268,7 @@ def stacked(closure):
 
 
 def last_value_forecast_fn(calls=None, extra_draws=0):
-    """A ``forecast_fn`` that repeats the last value and records its arguments."""
+    """A ``forecast_fn`` that repeats the last value of each series and records its arguments."""
 
     def forecast_fn(
         rng,
@@ -290,12 +295,15 @@ def last_value_forecast_fn(calls=None, extra_draws=0):
             )
         num_train = train_data.sizes["time"]
         horizon = full_covariates.sizes["time"] - num_train
-        draws = float(train_data.isel(time=-1)) + rng.normal(
-            0.0, 0.01, (2, num_samples + extra_draws, horizon)
+        last = train_data.isel(time=-1)
+        draws = last.values + rng.normal(
+            0.0, 0.01, (2, num_samples + extra_draws, horizon, *last.shape)
         )
         future = full_covariates["time"].values[num_train:]
         return xr.DataArray(
-            draws, dims=("chain", "draw", "time_future"), coords={"time_future": future}
+            draws,
+            dims=("chain", "draw", "time_future", *last.dims),
+            coords={"time_future": future, **{dim: last[dim].values for dim in last.dims}},
         )
 
     return forecast_fn
@@ -304,9 +312,11 @@ def last_value_forecast_fn(calls=None, extra_draws=0):
 def last_value_in_sample_fn(
     rng, model_fn, train_data, train_covariates, num_samples, /, *, batch_size=None
 ):
-    draws = train_data.values + rng.normal(0.0, 0.01, (1, num_samples, train_data.sizes["time"]))
+    draws = train_data.values + rng.normal(0.0, 0.01, (1, num_samples, *train_data.shape))
     return xr.DataArray(
-        draws, dims=("chain", "draw", "time"), coords={"time": train_data["time"].values}
+        draws,
+        dims=("chain", "draw", *train_data.dims),
+        coords={dim: train_data[dim].values for dim in train_data.dims},
     )
 
 
@@ -813,6 +823,376 @@ class TestDatasetData:
             random_seed=SEED,
         )
         assert [(r.t0, r.t1, r.t2) for r in results] == [(0, 12, 18)]
+
+
+def dated_trend_data(t_obs=14):
+    """The trend data and covariates on weekly dates, so dates and steps differ."""
+    data, cov = make_trend_data(t_obs=t_obs, horizon=0)
+    weeks = pd.date_range("2025-01-06", periods=t_obs, freq="W-MON")
+    return data.assign_coords(time=weeks), cov.assign_coords(time=weeks)
+
+
+def dated_panel_data(t_obs=14):
+    """Two series on weekly dates: the trend data and the trend data shifted by 5."""
+    data, cov = dated_trend_data(t_obs=t_obs)
+    shift = xr.DataArray([0.0, 5.0], dims="series", coords={"series": ["north", "south"]})
+    return (data + shift).transpose("time", "series"), cov
+
+
+class TestScoresByStepAndSeries:
+    """``backtest(by=...)``: each window's scores by step and by series (#102)."""
+
+    def test_table_has_a_row_per_window_and_step_and_no_padding(self):
+        data, cov = dated_trend_data(t_obs=15)
+        results = backtest(
+            data,
+            cov,
+            None,
+            forecast_fn=last_value_forecast_fn(),
+            in_sample_fn=last_value_in_sample_fn,
+            eval_train=True,
+            keep_predictions=True,
+            by="time_future",
+            **THREE_STEP_WINDOWS,
+        )
+        assert [(result.t0, result.t1, result.t2) for result in results] == [
+            (0, 10, 13),
+            (0, 13, 15),
+        ]
+        assert [result.metrics["mae"].sizes["step"] for result in results] == [3, 2]
+        # The kept prediction keeps its dates, and each step is scored on its own date.
+        first = results[0]
+        np.testing.assert_array_equal(
+            first.prediction["time_future"], data.get_index("time")[10:13]
+        )
+        truth = data.isel(time=slice(10, 13)).rename(time="time_future")
+        assert first.metrics["mae"].dims == ("step",)
+        for i in range(3):
+            expected = eval_mae(first.prediction.isel(time_future=i), truth.isel(time_future=i))
+            assert float(first.metrics["mae"].isel(step=i)) == expected
+        # In-sample draws have no time_future: their scores stay floats.
+        assert all(
+            type(value) is float for result in results for value in result.train_metrics.values()
+        )
+        df = results_to_dataframe(results)
+        assert list(df.columns[:4]) == ["t0", "t1", "t2", "step"]
+        assert list(df["t1"]) == [10, 10, 10, 13, 13]
+        assert list(df["step"]) == [1, 2, 3, 1, 2]
+        # train_walltime is nan with forecast_fn, whose fit is timed in test_walltime.
+        assert not df.drop(columns="train_walltime").isna().any().any()
+        expected_mae = np.concatenate([result.metrics["mae"].values for result in results])
+        np.testing.assert_array_equal(df["mae"], expected_mae)
+        first_train_mae, second_train_mae = (result.train_metrics["mae"] for result in results)
+        assert list(df["train_mae"]) == [first_train_mae] * 3 + [second_train_mae] * 2
+
+    @pytest.mark.parametrize("by", ["series", ["time_future", "series"]])
+    def test_user_metric_sees_dates_and_never_step(self, by):
+        data, cov = dated_panel_data(t_obs=13)
+        seen = []
+
+        def spy(pred, truth):
+            seen.append((pred.dims, pred.coords["time_future"].values, truth.dims))
+            return 0.0
+
+        (result,) = backtest(
+            data,
+            cov,
+            None,
+            forecast_fn=last_value_forecast_fn(),
+            metrics={"spy": spy},
+            by=by,
+            **THREE_STEP_WINDOWS,
+        )
+        dates = data.get_index("time")[10:13]
+        assert seen
+        for pred_dims, pred_dates, truth_dims in seen:
+            assert "step" not in pred_dims and "step" not in truth_dims
+            assert set(np.atleast_1d(pred_dates)) <= set(dates)
+        expected_dims = ("series",) if by == "series" else ("step", "series")
+        assert result.metrics["spy"].dims == expected_dims
+
+    @pytest.mark.parametrize(
+        "by",
+        ["step", [], "serie", ["series", "series"], "draw"],
+        ids=["step", "empty", "unknown_dim", "duplicate", "sample_dim"],
+    )
+    def test_wrong_by_rejected_before_any_fit(self, by):
+        data, cov = dated_panel_data(t_obs=13)
+        with pytest.raises(ValueError, match=re.escape(f"by={by!r}")):
+            backtest(data, cov, None, forecast_fn=never_called, by=by, **THREE_STEP_WINDOWS)
+
+    def test_by_is_checked_against_the_transformed_prediction(self):
+        kwargs = dict(
+            forecast_fn=panel_forecast_fn(),
+            transform=mean_revenue,
+            min_train_window=12,
+            test_window=6,
+            stride=12,
+            random_seed=SEED,
+        )
+        (result,) = backtest(make_panel(), None, None, by="age", **kwargs)
+        assert result.metrics["mae"].dims == ("age",)
+        np.testing.assert_array_equal(result.metrics["mae"]["age"], [1, 2, 3])
+        with pytest.raises(ValueError, match=r"'time_future'.*\('age',\)"):
+            backtest(make_panel(), None, None, by="time_future", **kwargs)
+
+    def test_in_sample_scores_by_series_repeat_on_each_step_row(self):
+        data, cov = dated_panel_data(t_obs=15)
+        in_sample_draws = []
+
+        def in_sample_fn(*args, **kwargs):
+            in_sample_draws.append(last_value_in_sample_fn(*args, **kwargs))
+            return in_sample_draws[-1]
+
+        results = backtest(
+            data,
+            cov,
+            None,
+            forecast_fn=last_value_forecast_fn(),
+            in_sample_fn=in_sample_fn,
+            eval_train=True,
+            by=["time_future", "series"],
+            **THREE_STEP_WINDOWS,
+        )
+        for result, draws in zip(results, in_sample_draws, strict=True):
+            train_truth = data.isel(time=slice(result.t0, result.t1))
+            score = result.train_metrics["mae"]
+            assert score.dims == ("series",)
+            for series in ["north", "south"]:
+                expected = eval_mae(draws.sel(series=series), train_truth.sel(series=series))
+                assert float(score.sel(series=series)) == expected
+        df = results_to_dataframe(results)
+        assert list(df.columns[:5]) == ["t0", "t1", "t2", "step", "series"]
+        assert len(df) == (3 + 2) * 2
+        for result in results:
+            rows = df[df["t1"] == result.t1]
+            for series in ["north", "south"]:
+                expected = float(result.train_metrics["crps"].sel(series=series))
+                assert set(rows.loc[rows["series"] == series, "train_crps"]) == {expected}
+
+
+class DensityForecaster:
+    """The forecaster protocol of ``backtest`` with ``truth``, and no model fit.
+
+    The even draws are centred on the last training value of each series and
+    the odd draws one above it, each with standard Normal noise. Given
+    ``truth``, ``forecast_logp`` is the standard Normal log density of the
+    truth around each draw's centre, so with an even number of draws the log
+    score of an element is that of an equal mixture of two Normals. Records
+    the ``truth`` of each call in ``truths``.
+    """
+
+    def __init__(self, model_fn, data, covariates, *, random_seed=None, truths=None):
+        self.data = data
+        self.truths = [] if truths is None else truths
+
+    def forecast(self, covariates, num_samples=None, random_seed=None, truth=None):
+        self.truths.append(truth)
+        num_train = self.data.sizes["time"]
+        horizon = covariates.sizes["time"] - num_train
+        last = self.data.isel(time=-1)
+        offsets = (np.arange(num_samples) % 2).reshape(1, num_samples, 1, *[1] * last.ndim)
+        centres = last.values + offsets
+        rng = np.random.default_rng(random_seed)
+        draws = centres + rng.normal(0.0, 1.0, (1, num_samples, horizon, *last.shape))
+        dims = ("chain", "draw", "time_future", *last.dims)
+        coords = {
+            "time_future": covariates["time"].values[num_train:],
+            **{dim: last[dim].values for dim in last.dims},
+        }
+        predictions = {"forecast": xr.DataArray(draws, dims=dims, coords=coords)}
+        if truth is not None:
+            values = truth.transpose("time_future", *last.dims).values
+            logp = stats.norm.logpdf(values - centres)
+            predictions["forecast_logp"] = xr.DataArray(logp, dims=dims, coords=coords)
+        return {"predictions": predictions}
+
+
+class UnfittableDensityForecaster(DensityForecaster):
+    """``forecast`` takes ``truth``; a fit fails the test."""
+
+    def __init__(self, *args, **kwargs):
+        never_called()
+
+
+def mixture_log_density(truth, last):
+    """Log density of ``truth`` under an equal mixture of N(last, 1) and N(last + 1, 1)."""
+    below = stats.norm.logpdf(truth - last)
+    above = stats.norm.logpdf(truth - last - 1.0)
+    return np.logaddexp(below, above) - np.log(2.0)
+
+
+class TestLogScore:
+    """``backtest(log_score=True)``: the model's own density at each window's truth (#102)."""
+
+    def test_each_window_scores_its_truth_with_the_model_density(self):
+        data, cov = dated_trend_data(t_obs=16)
+        truths = []
+        results = backtest(
+            data,
+            cov,
+            None,
+            forecaster_cls=DensityForecaster,
+            forecaster_options={"truths": truths},
+            log_score=True,
+            **THREE_STEP_WINDOWS,
+        )
+        assert [(result.t0, result.t1, result.t2) for result in results] == [
+            (0, 10, 13),
+            (0, 13, 16),
+        ]
+        for result, truth in zip(results, truths, strict=True):
+            window_truth = data.isel(time=slice(result.t1, result.t2)).rename(time="time_future")
+            xr.testing.assert_identical(truth, window_truth)
+            last = float(data.isel(time=result.t1 - 1))
+            expected = mixture_log_density(window_truth.values, last).mean()
+            assert list(result.metrics) == ["mae", "rmse", "crps", "coverage", "log_score"]
+            assert result.metrics["log_score"] == pytest.approx(expected, rel=1e-12)
+            assert result.forecast_logp is None and result.truth is None
+
+    def test_log_score_follows_by_with_time_future_as_step(self):
+        data, cov = dated_panel_data(t_obs=13)
+        (result,) = backtest(
+            data,
+            cov,
+            None,
+            forecaster_cls=DensityForecaster,
+            by=["time_future", "series"],
+            log_score=True,
+            **THREE_STEP_WINDOWS,
+        )
+        truth = data.isel(time=slice(10, 13)).rename(time="time_future")
+        last = data.isel(time=9)
+        expected = xr.DataArray(
+            mixture_log_density(truth.values, last.values),
+            dims=("step", "series"),
+            coords={"step": [1, 2, 3], "series": ["north", "south"]},
+        )
+        score = result.metrics["log_score"]
+        assert score.dims == ("step", "series")
+        for dim in ("step", "series"):
+            np.testing.assert_array_equal(score[dim], expected[dim])
+        np.testing.assert_allclose(score.values, expected.values, rtol=1e-12)
+        df = results_to_dataframe([result])
+        assert list(df.columns[:5]) == ["t0", "t1", "t2", "step", "series"]
+        np.testing.assert_allclose(df["log_score"], score.values.ravel(), rtol=1e-12)
+
+    @pytest.mark.parametrize(
+        ("kwargs", "error", "match"),
+        [
+            ({"forecast_fn": never_called}, ValueError, r"log_score=True.*forecast_fn"),
+            (
+                {"forecaster_cls": UnfittableForecaster, "transform": never_called},
+                ValueError,
+                r"log_score=True.*transform",
+            ),
+            (
+                {"forecaster_cls": UnfittableForecaster, "var_name": "mu_future"},
+                ValueError,
+                r"log_score=True.*var_name='mu_future'",
+            ),
+            (
+                {"forecaster_cls": UnfittableForecaster},
+                TypeError,
+                r"log_score=True.*UnfittableForecaster\.forecast does not accept truth",
+            ),
+            (
+                {"forecaster_cls": UnfittableDensityForecaster, "metrics": {"log_score": eval_mae}},
+                ValueError,
+                r"log_score=True.*metrics.*'log_score'",
+            ),
+            (
+                {
+                    "forecaster_cls": UnfittableDensityForecaster,
+                    "per_window_metrics": lambda t0, t1, t2: {"log_score": eval_mae},
+                },
+                ValueError,
+                r"log_score=True.*per_window_metrics.*'log_score'",
+            ),
+        ],
+        ids=[
+            "forecast_fn",
+            "transform",
+            "var_name",
+            "forecast-without-truth",
+            "metric-named-log-score",
+            "per-window-metric-named-log-score",
+        ],
+    )
+    def test_unsupported_combinations_rejected_before_the_first_fit(self, kwargs, error, match):
+        data, cov = make_trend_data(t_obs=12, horizon=0)
+        with pytest.raises(error, match=match):
+            backtest(data, cov, None, min_train_window=10, log_score=True, **kwargs)
+
+    def test_kept_forecast_logp_rescores_each_window_without_a_refit(self):
+        data, cov = dated_panel_data(t_obs=16)
+        results = backtest(
+            data,
+            cov,
+            None,
+            forecaster_cls=DensityForecaster,
+            keep_predictions=True,
+            by="time_future",
+            log_score=True,
+            **THREE_STEP_WINDOWS,
+        )
+        for result in results:
+            logp = result.forecast_logp
+            assert logp.dims == result.prediction.dims
+            dates = data.get_index("time")[result.t1 : result.t2]
+            np.testing.assert_array_equal(logp["time_future"], dates)
+            np.testing.assert_array_equal(
+                eval_log_score(logp, by="time_future").values, result.metrics["log_score"].values
+            )
+
+    def test_default_forecaster_scores_the_truth_that_backtest_builds(self):
+        # The window's truth goes through the label checks of forecast on a fitted model.
+        data, cov = make_trend_data(t_obs=13, horizon=0)
+        (result,) = backtest(
+            data,
+            cov,
+            linear_model,
+            forecaster_options=FAST,
+            log_score=True,
+            keep_predictions=True,
+            **THREE_STEP_WINDOWS,
+        )
+        score = result.metrics["log_score"]
+        assert np.isfinite(score)
+        assert score == eval_log_score(result.forecast_logp)
+        np.testing.assert_array_equal(result.forecast_logp["time_future"], [10, 11, 12])
+
+
+class TestKeptTruth:
+    """``backtest(keep_predictions=True)`` keeps each window's truth for PIT values (#102)."""
+
+    def test_kept_truth_is_the_scored_truth_aligned_with_the_prediction(self):
+        data, cov = dated_panel_data(t_obs=15)
+
+        def south_doubled(pred, truth):
+            return 2.0 * pred.sel(series="south"), 2.0 * truth.sel(series="south")
+
+        results = backtest(
+            data,
+            cov,
+            None,
+            forecast_fn=last_value_forecast_fn(),
+            transform=south_doubled,
+            keep_predictions=True,
+            by="time_future",
+            **THREE_STEP_WINDOWS,
+        )
+        assert [(result.t1, result.t2) for result in results] == [(10, 13), (13, 15)]
+        for result in results:
+            window_truth = data.isel(time=slice(result.t1, result.t2)).rename(time="time_future")
+            # The kept truth is the transformed truth on its dates; the scores move to step.
+            xr.testing.assert_identical(result.truth, 2.0 * window_truth.sel(series="south"))
+            assert result.metrics["mae"].dims == ("step",)
+        # pit raises unless the kept truth has the prediction's dims, sizes and dates.
+        pooled = xr.concat(
+            [pit(result.prediction, result.truth) for result in results], dim="time_future"
+        )
+        np.testing.assert_array_equal(pooled["time_future"], data.get_index("time")[10:15])
 
 
 def used_generator(seed):

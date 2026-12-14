@@ -1,7 +1,7 @@
 # Prediction output schema
 
-The dimension, coordinate, group, and variable names on prediction outputs
-are **public API**. Downstream code (plotting, metrics, adapters such as
+The dimension, coordinate, group, and variable names on prediction outputs,
+and the dim of backtest scores by step, are **public API**. Downstream code (plotting, metrics, adapters such as
 CausalPy) can rely on the names below; any change to them is a breaking
 change, made only in a minor release and called out in the
 [changelog](https://github.com/pymc-labs/pymc_forecast/blob/main/CHANGELOG.md).
@@ -30,6 +30,7 @@ The group names follow the ArviZ convention (out-of-sample predictions live in
 | `forecast` | {data}`pymc_forecast.FORECAST_VAR` | `predictions` | the forecast-horizon variable |
 | `mu_future` | {data}`pymc_forecast.MU_FORECAST_VAR` | `predictions` | noise-free latent predictor over the forecast horizon |
 | `expected_observation_future` | {data}`pymc_forecast.EXPECTED_OBSERVATION_FORECAST_VAR` | `predictions` | optional conditional expected observation over the forecast horizon |
+| `forecast_logp` | {data}`pymc_forecast.FORECAST_LOGP_VAR` | `predictions` | log density of the truth under the model for each draw, recorded when the ground-truth values are passed as `forecast(..., truth=...)`; same dims as `forecast` |
 | `{name}_future` | — | `predictions` | forecast-horizon slice of each per-step latent registered by `innovations` (and by `markov_series` / `ssoe` for their own future names) |
 
 `mu` / `mu_future` carry the full draw-level samples of the latent passed to
@@ -59,6 +60,17 @@ must not define its own `expected_observation` or `expected_observation_future`
 variable, whether or not it passes `expected_observation=`. Models that omit
 the argument retain the previous output schema.
 
+`forecast_logp` is recorded only when the ground-truth values are passed as
+`truth` to {func}`pymc_forecast.forecast` or to the `forecast` method of
+`Forecaster`, `HMCForecaster` and `PathfinderForecaster`. Each value is the log
+density (for a count model, the log probability mass) of the truth at that
+element, given the parameters and future latents of that draw. Labeled truth
+(a `DataArray`, or a pandas `Series` or `DataFrame`, whose index holds the
+`time_future` labels and whose columns become `series`) is aligned to
+`forecast` by dim name and label; NumPy arrays and lists are positional. A
+missing truth value gives a missing `forecast_logp`. With `truth`, the name is reserved: a
+model body that defines its own `forecast_logp` variable is rejected.
+
 The statespace adapter additionally exposes the latent state trajectories as
 `forecast_latent` in its `predictions` group.
 
@@ -85,6 +97,26 @@ Every predictive variable carries, in order:
 So a univariate forecast is `(chain, draw, time_future)` and a hierarchical
 one `(chain, draw, time_future, series)`, with real coordinate values on the
 time and series axes.
+
+## Backtest scores by step
+
+When `by` names `"time_future"`, {func}`pymc_forecast.backtest` keeps each
+window's scores on a `"step"` dim ({data}`pymc_forecast.STEP_DIM`) in place of
+`time_future`, with integer coordinates from 1. A step is the position of a
+time point along `time_future` in the prediction that the window scores.
+
+Without a `transform`, step 1 is the first time point after the window's
+training data. Step 3 therefore means the same thing in every window, so scores
+line up across windows whose dates differ.
+
+A `transform` that drops or aggregates time points changes this: the steps then
+count the time points that `transform` returns, so step 1 is the first of
+those, which need not be the first time point after the training data. A
+`transform` that drops the first test point makes step 1 the second time point
+after the training data, and one that aggregates weeks to months makes step 1
+the first month it returns.
+
+The predictions a backtest keeps stay on `time_future` with their dates.
 
 ## Draw coherence across predictive calls
 

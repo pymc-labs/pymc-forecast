@@ -21,6 +21,7 @@ __all__ = [
     "DRAW_DIM",
     "FUTURE_DIM",
     "SAMPLE_DIMS",
+    "STEP_DIM",
     "TIME_DIM",
     "as_dataarray",
     "as_time_index",
@@ -45,6 +46,17 @@ TIME_DIM = "time"
 
 FUTURE_DIM = "time_future"
 """Dim name of the forecast-horizon time dimension."""
+
+STEP_DIM = "step"
+"""Dim name of backtest scores by step, in place of ``time_future``.
+
+A step is the position of a time point along ``time_future`` in the prediction
+that a backtest window scores, counted from 1. Without a ``transform``, step 1
+is the first time point after the window's training data, so step 3 means the
+same thing in every window. A ``transform`` that drops or aggregates time
+points changes this: the steps then count the time points it returns, so step 1
+is the first of those, which need not be the first time point after the
+training data."""
 
 
 def _drop_axis_name(index):
@@ -565,6 +577,52 @@ def _validate_covariate_structure(covariates: xr.DataArray, fut: xr.DataArray) -
         )
         raise AlignmentError(msg)
     _validate_shared_coords(covariates, fut, context="prediction covariates")
+
+
+def _truth_reordered_to(truth: xr.DataArray, dim: str, labels, *, called: str) -> xr.DataArray:
+    """``truth`` reordered along ``dim`` to ``labels``, the labels of the ``called`` on ``dim``.
+
+    ``labels`` is a ``pandas.Index``. Labels are matched with
+    ``Index.get_indexer``, so timezone-aware dates match as instants and
+    datetimes match whatever their stored resolution.
+
+    Raises
+    ------
+    ValueError
+        If ``labels`` or the labels of ``truth`` on ``dim`` are not unique,
+        or ``truth`` does not hold exactly ``labels``, in any order. The
+        message names at most five of the labels at fault on each side, so
+        it stays short on a long axis.
+    """
+    got = truth.get_index(dim)
+    if not (labels.is_unique and got.is_unique):
+        msg = (
+            f"{called} and truth coordinates must be unique along '{dim}'; labels repeated "
+            f"in the {called}: {_first_labels(labels[labels.duplicated()].unique())}, "
+            f"in the truth: {_first_labels(got[got.duplicated()].unique())}"
+        )
+        raise ValueError(msg)
+    if got.equals(labels):
+        return truth
+    indexer = got.get_indexer(labels)
+    if len(got) != len(labels) or (indexer < 0).any():
+        # Found with get_indexer, as in the match itself, so that dates in two
+        # timezones that are the same instant are not reported.
+        missing = labels[indexer < 0]
+        unexpected = got[labels.get_indexer(got) < 0]
+        msg = (
+            f"{called} and truth coordinates must match along '{dim}', in any order; labels "
+            f"of the {called} missing from the truth: {_first_labels(missing)}, labels of "
+            f"the truth not in the {called}: {_first_labels(unexpected)}"
+        )
+        raise ValueError(msg)
+    return truth.isel({dim: indexer})
+
+
+def _first_labels(index, limit: int = 5) -> str:
+    """At most ``limit`` labels of ``index``, and how many more there are, for a message."""
+    shown = repr(index[:limit].tolist())
+    return shown if len(index) <= limit else f"{shown} and {len(index) - limit} more"
 
 
 def _validate_shared_coords(left: xr.DataArray, right: xr.DataArray, *, context: str) -> None:

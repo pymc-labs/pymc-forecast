@@ -8,12 +8,18 @@ supported — ``"expanding"`` (train from the start of history) and
 ``"rolling"`` (fixed training length) — with window bookkeeping ported from
 numpyro_forecast / Pyro. Windows are positional (integer) slices along
 ``"time"``: results carry integer split points and the predictions keep their
-real time coords.
+real time coords. With ``by``, each window's scores are kept by named dims;
+scores by ``time_future`` come back on a ``step`` dim, which
+:data:`~pymc_forecast.data.STEP_DIM` defines. With ``log_score=True``, each
+window also gets a log score from the model's own density at the window's
+truth. With ``keep_predictions=True``, each result keeps its prediction and
+the truth it was scored against, so probability integral transform (PIT)
+values can be computed for every window and pooled.
 """
 
 import inspect
 import math
-from collections.abc import Callable, Iterator, Mapping
+from collections.abc import Callable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field
 from numbers import Integral
 from time import perf_counter
@@ -24,6 +30,7 @@ import xarray as xr
 
 from pymc_forecast.data import (
     FUTURE_DIM,
+    STEP_DIM,
     TIME_DIM,
     as_dataarray,
     as_time_index,
@@ -32,13 +39,25 @@ from pymc_forecast.data import (
 )
 from pymc_forecast.exceptions import AlignmentError, BacktestWindowError
 from pymc_forecast.forecaster import Forecaster
-from pymc_forecast.metrics import _SAMPLE_DIMS, DEFAULT_METRICS, Metric, evaluate_forecast
+from pymc_forecast.metrics import (
+    _SAMPLE_DIMS,
+    DEFAULT_METRICS,
+    Metric,
+    _check_by,
+    _dim_names,
+    eval_log_score,
+    evaluate_forecast,
+)
 from pymc_forecast.model import FORECAST_VAR, OBS_VAR
+from pymc_forecast.prediction import FORECAST_LOGP_VAR
 
 __all__ = ["BacktestResult", "WindowType", "backtest", "results_to_dataframe"]
 
 WindowType = Literal["expanding", "rolling"]
 """Allowed ``window_type`` values of :func:`backtest`, ``"expanding"`` or ``"rolling"``."""
+
+# Metric name of the log score that ``backtest(log_score=True)`` adds to each window.
+_LOG_SCORE = "log_score"
 
 
 @dataclass(frozen=True)
@@ -69,14 +88,36 @@ class BacktestResult:
         Wall-clock seconds for the forecast call: ``forecaster.forecast``, or
         the whole ``forecast_fn`` call, fit included.
     metrics : dict
-        Metric name → value (``float``) on the test window.
+        Metric name → value on the test window: a ``float``, or with ``by`` an
+        ``xarray.DataArray`` over the ``by`` dims, with ``time_future``
+        replaced by ``step`` (see :data:`~pymc_forecast.data.STEP_DIM`). With
+        ``log_score=True``, ``"log_score"`` follows the other metrics (see
+        :func:`~pymc_forecast.metrics.eval_log_score`; higher is better).
     train_metrics : dict, optional
-        Metric name → in-sample value (``float``); empty unless
-        ``eval_train=True``. Defaults to an empty dict.
+        Metric name → in-sample value; empty unless ``eval_train=True``.
+        Defaults to an empty dict. A ``float``, or with ``by`` an
+        ``xarray.DataArray`` over the ``by`` dims other than ``time_future``;
+        a ``float`` when ``by`` names only ``time_future``.
     prediction : xarray.DataArray, optional
         Forecast samples for the window, after ``transform`` if one was given
         (``None`` unless ``keep_predictions=True``). With a ``transform`` its
         dims are the ones ``transform`` returns.
+    forecast_logp : xarray.DataArray, optional
+        Log density of the window's truth under the model for each draw, the
+        ``"forecast_logp"`` variable of the forecast, with the dims of
+        ``prediction`` and ``time_future`` with its dates (``None`` unless both
+        ``keep_predictions=True`` and ``log_score=True``).
+        :func:`~pymc_forecast.metrics.eval_log_score` on it reproduces the
+        window's ``"log_score"``, and with another ``by`` rescores the window
+        without a refit.
+    truth : xarray.DataArray, optional
+        The truth the window's ``prediction`` was scored against (``None``
+        unless ``keep_predictions=True``): the test rows of ``data`` renamed to
+        ``time_future``, with its dates, or with a ``transform`` the truth that
+        ``transform`` returns. It is aligned with ``prediction`` by
+        coordinates, so :func:`~pymc_forecast.metrics.pit` on the two gives
+        the window's probability integral transform (PIT) values, which can be
+        pooled over the windows.
     """
 
     t0: int
@@ -85,9 +126,11 @@ class BacktestResult:
     num_samples: int
     train_walltime: float
     test_walltime: float
-    metrics: dict[str, float]
-    train_metrics: dict[str, float] = field(default_factory=dict)
+    metrics: dict[str, float | xr.DataArray]
+    train_metrics: dict[str, float | xr.DataArray] = field(default_factory=dict)
     prediction: xr.DataArray | None = None
+    forecast_logp: xr.DataArray | None = None
+    truth: xr.DataArray | None = None
 
 
 def _resolve_window_type(window_type: WindowType | None, train_window: int | None) -> WindowType:
@@ -170,6 +213,16 @@ def _window_seeds(random_seed, num_windows: int) -> list[np.random.SeedSequence]
     return np.random.SeedSequence(random_seed).spawn(num_windows)
 
 
+def _reject_combination(argument: str, conflicts: Mapping[str, bool], reason: str) -> None:
+    """Raise ``ValueError`` naming every key of ``conflicts`` whose value is
+    ``True``: an argument that cannot be combined with ``argument``, for
+    ``reason``."""
+    excluded = [name for name, conflicting in conflicts.items() if conflicting]
+    if excluded:
+        msg = f"{argument} cannot be combined with {', '.join(excluded)}: {reason}"
+        raise ValueError(msg)
+
+
 def _check_drivers(
     data,
     *,
@@ -193,21 +246,15 @@ def _check_drivers(
             msg = "Dataset data requires forecast_fn: the forecaster classes take one DataArray"
             raise TypeError(msg)
     else:
-        excluded = [
-            name
-            for name, conflicts in (
-                ("forecaster_cls", forecaster_cls is not None),
-                ("forecaster_options", forecaster_options is not None),
-                ("var_name", var_name != FORECAST_VAR),
-            )
-            if conflicts
-        ]
-        if excluded:
-            msg = (
-                f"forecast_fn cannot be combined with {', '.join(excluded)}: the closure "
-                "fits each window and returns the draws that are scored"
-            )
-            raise ValueError(msg)
+        _reject_combination(
+            "forecast_fn",
+            {
+                "forecaster_cls": forecaster_cls is not None,
+                "forecaster_options": forecaster_options is not None,
+                "var_name": var_name != FORECAST_VAR,
+            },
+            "the closure fits each window and returns the draws that are scored",
+        )
         if eval_train and in_sample_fn is None:
             msg = "eval_train=True with forecast_fn requires in_sample_fn"
             raise ValueError(msg)
@@ -228,8 +275,8 @@ def _check_drivers(
         raise ValueError(msg)
 
 
-def _accepts_batch_size(method) -> bool:
-    """Whether ``method`` takes a ``batch_size`` keyword; ``True`` when it cannot be read."""
+def _accepts_keyword(method, keyword: str) -> bool:
+    """Whether ``method`` takes the keyword ``keyword``; ``True`` when it cannot be read."""
     try:
         parameters = inspect.signature(method).parameters.values()
     except (TypeError, ValueError):
@@ -237,26 +284,66 @@ def _accepts_batch_size(method) -> bool:
     return any(
         param.kind is param.VAR_KEYWORD
         or (
-            param.name == "batch_size"
+            param.name == keyword
             and param.kind in (param.POSITIONAL_OR_KEYWORD, param.KEYWORD_ONLY)
         )
         for param in parameters
     )
 
 
-def _check_batch_size(forecaster_cls, *, eval_train: bool) -> None:
-    """Reject a ``forecaster_cls`` whose methods take no ``batch_size``, before any fit.
+def _method_without_keyword(
+    forecaster_cls, keyword: str, method_names: Sequence[str]
+) -> str | None:
+    """The first method of ``method_names`` on ``forecaster_cls`` that takes no
+    ``keyword``, as ``"Class.method"``; ``None`` when every one takes it.
 
     Reads the methods on the class. A factory without them (a function, a
     ``functools.partial``) is not checked; the first call decides.
     """
-    names = ("forecast", "predict_in_sample") if eval_train else ("forecast",)
-    for name in names:
-        method = getattr(forecaster_cls, name, None)
-        if method is not None and not _accepts_batch_size(method):
-            owner = getattr(forecaster_cls, "__name__", type(forecaster_cls).__name__)
-            msg = f"{owner}.{name} does not accept batch_size; pass batch_size=None"
-            raise TypeError(msg)
+    owner = getattr(forecaster_cls, "__name__", type(forecaster_cls).__name__)
+    for method_name in method_names:
+        method = getattr(forecaster_cls, method_name, None)
+        if method is not None and not _accepts_keyword(method, keyword):
+            return f"{owner}.{method_name}"
+    return None
+
+
+def _check_batch_size(forecaster_cls, *, eval_train: bool) -> None:
+    """Reject a ``forecaster_cls`` whose methods take no ``batch_size``, before any fit."""
+    method_names = ("forecast", "predict_in_sample") if eval_train else ("forecast",)
+    method = _method_without_keyword(forecaster_cls, "batch_size", method_names)
+    if method is not None:
+        msg = f"{method} does not accept batch_size; pass batch_size=None"
+        raise TypeError(msg)
+
+
+def _check_log_score(*, forecaster_cls, forecast_fn, transform, var_name: str) -> None:
+    """Reject the arguments ``log_score=True`` cannot work with, before any fit.
+
+    The log score is the density of the truth under the forecaster's own model:
+    a closure returns draws without a density, a ``transform`` changes the
+    draws but not the density, the density is of ``"forecast"`` alone, and
+    the truth reaches the model through the ``truth`` parameter of the
+    forecaster's ``forecast`` method. ``forecaster_cls=None`` is
+    :class:`~pymc_forecast.forecaster.Forecaster`, which takes ``truth``.
+    """
+    _reject_combination(
+        "log_score=True",
+        {
+            "forecast_fn": forecast_fn is not None,
+            "transform": transform is not None,
+            f"var_name={var_name!r}": var_name != FORECAST_VAR,
+        },
+        f"the log score is the density of the untransformed truth under {FORECAST_VAR!r}, "
+        "returned by the forecast method of forecaster_cls",
+    )
+    method = _method_without_keyword(forecaster_cls, "truth", ("forecast",))
+    if method is not None:
+        msg = (
+            f"log_score=True passes each window's truth to forecast, but {method} does not "
+            "accept truth; pass log_score=False"
+        )
+        raise TypeError(msg)
 
 
 def _check_closure_covariates(data_obj, cov_da: xr.DataArray) -> None:
@@ -313,8 +400,14 @@ def _num_draws(draws, source: str) -> int:
     return math.prod(draws.sizes[dim] for dim in sample_dims)
 
 
-def _predictions_var(tree, var_name: str, source: str) -> xr.DataArray:
-    """``tree["predictions"][var_name]``, naming what is there when it is missing."""
+def _predictions_var(
+    tree, var_name: str, source: str, described_as: str | None = None
+) -> xr.DataArray:
+    """``tree["predictions"][var_name]``, naming what is there when it is missing.
+
+    ``described_as`` is how the message names the missing variable,
+    ``var_name=...`` by default.
+    """
     try:
         group = tree["predictions"]
     except KeyError as err:
@@ -325,22 +418,26 @@ def _predictions_var(tree, var_name: str, source: str) -> xr.DataArray:
     except KeyError as err:
         variables = getattr(group, "data_vars", group if isinstance(group, Mapping) else ())
         names = sorted(str(name) for name in variables)
-        msg = (
-            f"var_name={var_name!r} is not in the 'predictions' group of {source}, "
-            f"which has {names}"
-        )
+        if described_as is None:
+            described_as = f"var_name={var_name!r}"
+        msg = f"{described_as} is not in the 'predictions' group of {source}, which has {names}"
         raise KeyError(msg) from err
 
 
 @dataclass(frozen=True)
 class _WindowForecast:
-    """One window's forecast draws and timings, and its in-sample sampler."""
+    """One window's forecast draws and timings, and its in-sample sampler.
+
+    ``forecast_logp`` is the log density of the window's truth for each draw,
+    or ``None`` when no truth was passed to the forecast.
+    """
 
     pred: xr.DataArray
     num_samples: int
     train_walltime: float
     test_walltime: float
     in_sample: Callable[[], xr.DataArray]
+    forecast_logp: xr.DataArray | None = None
 
 
 def _forecaster_window(
@@ -354,16 +451,19 @@ def _forecaster_window(
     num_samples: int,
     var_name: str,
     batch_size: int | None,
+    truth: xr.DataArray | None = None,
 ) -> _WindowForecast:
     fit_seed, forecast_seed = (int(s) for s in seed_seq.generate_state(2))
-    # Adapters written before ``batch_size`` existed take no such keyword.
+    # Adapters written before ``batch_size`` existed take no such keyword, and
+    # adapters written before ``truth`` existed take no ``truth``.
     predict_kwargs = {} if batch_size is None else {"batch_size": batch_size}
+    forecast_kwargs = predict_kwargs if truth is None else {**predict_kwargs, "truth": truth}
     start = perf_counter()
     forecaster = forecaster_cls(model_fn, train_data, window_cov, random_seed=fit_seed, **options)
     train_walltime = perf_counter() - start
     start = perf_counter()
     tree = forecaster.forecast(
-        window_cov, num_samples=num_samples, random_seed=forecast_seed, **predict_kwargs
+        window_cov, num_samples=num_samples, random_seed=forecast_seed, **forecast_kwargs
     )
     test_walltime = perf_counter() - start
 
@@ -373,8 +473,15 @@ def _forecaster_window(
         )
         return ppc["posterior_predictive"][OBS_VAR]
 
-    pred = _predictions_var(tree, var_name, f"{type(forecaster).__name__}.forecast")
-    return _WindowForecast(pred, num_samples, train_walltime, test_walltime, in_sample)
+    source = f"{type(forecaster).__name__}.forecast"
+    pred = _predictions_var(tree, var_name, source)
+    forecast_logp = None
+    if truth is not None:
+        described_as = f"{FORECAST_LOGP_VAR!r}, which log_score=True scores,"
+        forecast_logp = _predictions_var(tree, FORECAST_LOGP_VAR, source, described_as)
+    return _WindowForecast(
+        pred, num_samples, train_walltime, test_walltime, in_sample, forecast_logp
+    )
 
 
 def _closure_window(
@@ -419,6 +526,38 @@ def _closure_window(
     return _WindowForecast(pred, drawn, math.nan, test_walltime, in_sample)
 
 
+def _window_scores(
+    pred,
+    truth,
+    metrics: Mapping[str, Metric],
+    by: str | Sequence[str] | None,
+    forecast_logp: xr.DataArray | None = None,
+) -> dict[str, float | xr.DataArray]:
+    """Score one window, with each score by ``by`` on ``step`` instead of ``time_future``.
+
+    The metrics see ``time_future`` with its dates; only the result is renamed
+    (``STEP_DIM`` in ``pymc_forecast.data`` defines a step). Given
+    ``forecast_logp``, the scores gain ``log_score`` after the metrics, by the
+    same ``by``.
+    """
+    scores = evaluate_forecast(pred, truth, metrics=metrics, by=by)
+    if forecast_logp is not None:
+        scores[_LOG_SCORE] = eval_log_score(forecast_logp, by=by)
+    if by is None:
+        return scores
+    if FUTURE_DIM in scores.dims:
+        steps = np.arange(1, scores.sizes[FUTURE_DIM] + 1)
+        scores = scores.rename({FUTURE_DIM: STEP_DIM}).assign_coords({STEP_DIM: steps})
+    return {name: scores[name] for name in scores.data_vars}
+
+
+def _by_without_time_future(by: str | Sequence[str] | None) -> tuple[str, ...] | None:
+    """``by`` without ``time_future``, which in-sample draws lack; ``None`` when nothing remains."""
+    if by is None:
+        return None
+    return tuple(name for name in _dim_names(by) if name != FUTURE_DIM) or None
+
+
 def backtest(
     data,
     covariates,
@@ -445,6 +584,8 @@ def backtest(
     eval_train: bool = False,
     keep_predictions: bool = False,
     random_seed=None,
+    by: str | Sequence[str] | None = None,
+    log_score: bool = False,
 ) -> list[BacktestResult]:
     """Backtest a forecasting model on moving ``(train, test)`` windows.
 
@@ -466,7 +607,10 @@ def backtest(
       ``covariates`` is ``None``) and ``fit_seed`` an ``int``.
     - ``.forecast(window_covariates, num_samples=num_samples,
       random_seed=forecast_seed)``, where ``forecast_seed`` is an ``int``.
-      ``backtest`` scores ``result["predictions"][var_name]``.
+      ``backtest`` scores ``result["predictions"][var_name]``. With
+      ``log_score=True`` the call also gets ``truth=truth``, the test rows of
+      ``data`` renamed to ``time_future``, and ``backtest`` reduces
+      ``result["predictions"]["forecast_logp"]`` to the log score.
     - ``.predict_in_sample(num_samples=num_samples,
       random_seed=forecast_seed)``, only with ``eval_train=True``.
       ``backtest`` scores ``result["posterior_predictive"]["obs"]`` against
@@ -477,8 +621,22 @@ def backtest(
     ``eval_train``, ``predict_in_sample``) has neither a ``batch_size``
     parameter nor ``**kwargs``, such as
     :class:`~pymc_forecast.statespace.StatespaceForecaster`, is then rejected
-    before the first fit. The check reads the methods of the class; a factory
-    function or a ``functools.partial`` is not checked.
+    before the first fit with a ``TypeError``. With ``log_score=True``, a
+    class whose ``forecast`` has neither a ``truth`` parameter nor
+    ``**kwargs`` is rejected before the first fit with a ``TypeError`` too.
+    The checks read the methods of the class; a factory function or a
+    ``functools.partial`` is not checked.
+
+    **Log score.** With ``log_score=True``, each window passes its truth to
+    ``forecast``, which records ``"forecast_logp"``, the log density of the
+    truth under the model for each draw (see
+    :func:`~pymc_forecast.prediction.forecast`).
+    :func:`~pymc_forecast.metrics.eval_log_score` reduces it to the window's
+    ``"log_score"``, in nats per element, not negated: higher is better. It
+    follows ``by`` like the other metrics, ``step`` included. It needs the
+    model's density, so it works only with ``forecaster_cls``, without
+    ``transform`` and with ``var_name="forecast"``; a forecast closure or the
+    state-space forecaster cannot give it. There is no in-sample log score.
 
     **Closure protocol.** ``forecast_fn`` and ``in_sample_fn`` get positional
     arguments and a keyword ``batch_size``::
@@ -611,7 +769,12 @@ def backtest(
     eval_train : bool, default False
         Also score the in-sample posterior predictive of each window.
     keep_predictions : bool, default False
-        Keep each window's (transformed) forecast samples on the result.
+        Keep each window's (transformed) forecast samples on the result, on
+        ``time_future`` with its dates, also with ``by``, and the truth they
+        were scored against as ``truth``, after ``transform`` and aligned with
+        the prediction by coordinates, so that
+        :func:`~pymc_forecast.metrics.pit` can be computed for every window.
+        With ``log_score=True``, also keep each window's ``forecast_logp``.
     random_seed : int, sequence of int, SeedSequence, Generator or None, optional
         Base seed. Each window gets a child ``numpy.random.SeedSequence``,
         spawned from ``SeedSequence(random_seed)``, or by the ``spawn`` method
@@ -625,6 +788,31 @@ def backtest(
         children, so only its seed and its spawn counter matter: for the same
         integer seed, a fresh ``default_rng(seed)`` or ``SeedSequence(seed)``
         gives the same results as ``seed``.
+    by : str or sequence of str, optional
+        Value dims of the (transformed) prediction to keep in each window's
+        scores, as in :func:`~pymc_forecast.metrics.evaluate_forecast`, such
+        as ``"time_future"``, ``"series"`` or ``["time_future", "series"]``.
+        ``None`` (the default) gives one ``float`` per metric. Without a
+        ``transform``, ``by`` is checked against the dims of ``data``, with
+        ``time_future`` in place of ``time``, before any fit. With one, each
+        window applies ``transform`` and checks ``by`` against the dims of the
+        prediction it returns. Each window scores on ``time_future`` with its
+        dates, and then renames the scores' ``time_future`` dim to ``step``,
+        with integer coordinates from 1 (see
+        :data:`~pymc_forecast.data.STEP_DIM`). A metric of your own therefore
+        receives ``time_future`` with real dates, never ``step``. Nothing is
+        renamed unless ``by`` names ``time_future``. A shorter final window
+        has fewer steps. In-sample scores
+        (``eval_train=True``) use ``by`` without ``time_future``, and are
+        ``float`` when nothing remains.
+    log_score : bool, default False
+        Pass each window's truth to ``forecaster_cls.forecast`` as ``truth``
+        and add ``"log_score"`` to the window's ``metrics``, after the other
+        metrics and by the same ``by`` (see the log score section above).
+        With ``keep_predictions=True`` each result also keeps its
+        ``forecast_logp``. Neither ``metrics`` nor the metrics that
+        ``per_window_metrics`` returns may name a metric ``"log_score"``.
+        ``False`` (the default) passes no ``truth`` and changes nothing.
 
     Returns
     -------
@@ -654,21 +842,41 @@ def backtest(
         than ``"forecast"``; ``in_sample_fn`` is given without
         ``forecast_fn`` or without ``eval_train``; ``eval_train`` is set with
         ``forecast_fn`` and no ``in_sample_fn``, or with a ``var_name`` other
-        than ``"forecast"``; or ``data`` is a ``Dataset`` and ``transform`` is
-        not given. After a closure call, if its draws have no sample dim.
+        than ``"forecast"``; ``data`` is a ``Dataset`` and ``transform`` is
+        not given; without a ``transform``, ``by`` is empty, names a dim
+        twice, or names a sample dim or anything else that is not a dim of
+        ``data`` (with ``time_future`` in place of ``time``), such as
+        ``"step"``; or ``log_score=True`` is combined with ``forecast_fn``,
+        ``transform`` or a ``var_name`` other than ``"forecast"``. Before the
+        fit of a window, with ``log_score=True``, if
+        ``metrics`` or the metrics ``per_window_metrics`` returns for that
+        window name a metric ``"log_score"``. After a closure call, if its
+        draws have no sample dim. With a ``transform``, the same checks of
+        ``by`` against the dims of the transformed prediction, when the first
+        window is scored. With ``log_score=True``, the errors of
+        :func:`~pymc_forecast.prediction.forecast` for a truth or a model the
+        log score cannot handle propagate (a model it cannot handle raises
+        :class:`~pymc_forecast.exceptions.HorizonError`, a ``ValueError``).
     TypeError
         Before any fit, if ``data`` is a ``Dataset`` and ``forecast_fn`` is
-        not given, or ``batch_size`` is set and a method of ``forecaster_cls``
-        does not accept it. After a closure call, if it returned something
-        other than an ``xarray.DataArray``.
+        not given, ``batch_size`` is set and a method of ``forecaster_cls``
+        does not accept it, or ``log_score=True`` and the ``forecast`` method
+        of ``forecaster_cls`` does not accept ``truth``. After a closure
+        call, if it returned something other than an ``xarray.DataArray``.
     KeyError
         After the first forecast, if the result of ``forecaster_cls.forecast``
-        has no ``predictions`` group or no ``var_name`` variable in it.
+        has no ``predictions`` group, no ``var_name`` variable in it, or,
+        with ``log_score=True``, no ``"forecast_logp"`` variable.
 
     Warns
     -----
     UserWarning
         From the VI convergence check of the default ``forecaster_cls``.
+
+    Warnings
+    --------
+    The log score has the caveats listed in the docstring of
+    :func:`~pymc_forecast.metrics.eval_log_score`.
     """
     _check_drivers(
         data,
@@ -680,7 +888,20 @@ def backtest(
         transform=transform,
         eval_train=eval_train,
     )
+    if log_score:
+        _check_log_score(
+            forecaster_cls=forecaster_cls,
+            forecast_fn=forecast_fn,
+            transform=transform,
+            var_name=var_name,
+        )
     data_obj = _as_backtest_data(data)
+    if by is not None and transform is None:
+        # Without a transform the scored prediction, whatever var_name names, has the
+        # value dims of the data (the metrics reject anything else), so the data is
+        # enough to check by against before any fit. Dataset data always has a
+        # transform (checked above).
+        _check_by(data_obj.rename({TIME_DIM: FUTURE_DIM}), by)
     if covariates is None:
         cov_da = null_covariates(as_time_index(data_obj))
     else:
@@ -708,15 +929,27 @@ def backtest(
         )
     )
     seeds = _window_seeds(random_seed, len(splits))
+    in_sample_by = _by_without_time_future(by)
 
     results: list[BacktestResult] = []
     for (t0, t1, t2), seed_seq in zip(splits, seeds, strict=True):
         window_metrics = dict(metrics)
         if per_window_metrics is not None:
             window_metrics.update(per_window_metrics(t0, t1, t2))
+        if log_score and _LOG_SCORE in window_metrics:
+            # Checked on the merged metrics of each window, before its fit, so a
+            # metric of that name from metrics or from per_window_metrics is
+            # never replaced by the log score.
+            msg = (
+                f"log_score=True adds the metric {_LOG_SCORE!r}, but metrics or "
+                f"per_window_metrics already has a metric named {_LOG_SCORE!r}; rename it, "
+                "or pass log_score=False"
+            )
+            raise ValueError(msg)
 
         train_data = data_obj.isel({TIME_DIM: slice(t0, t1)})
         window_cov = cov_da.isel({TIME_DIM: slice(t0, t2)})
+        truth = data_obj.isel({TIME_DIM: slice(t1, t2)}).rename({TIME_DIM: FUTURE_DIM})
         if forecast_fn is None:
             options = (
                 forecaster_options(t0, t1, t2)
@@ -733,6 +966,7 @@ def backtest(
                 num_samples=num_samples,
                 var_name=var_name,
                 batch_size=batch_size,
+                truth=truth if log_score else None,
             )
         else:
             window = _closure_window(
@@ -747,18 +981,17 @@ def backtest(
             )
 
         pred = window.pred
-        truth = data_obj.isel({TIME_DIM: slice(t1, t2)}).rename({TIME_DIM: FUTURE_DIM})
         if transform is not None:
             pred, truth = transform(pred, truth)
-        scores = evaluate_forecast(pred, truth, metrics=window_metrics)
+        scores = _window_scores(pred, truth, window_metrics, by, window.forecast_logp)
 
-        train_scores: dict[str, float] = {}
+        train_scores: dict[str, float | xr.DataArray] = {}
         if eval_train:
             train_pred = window.in_sample()
             train_truth = train_data
             if transform is not None:
                 train_pred, train_truth = transform(train_pred, train_truth)
-            train_scores = evaluate_forecast(train_pred, train_truth, metrics=window_metrics)
+            train_scores = _window_scores(train_pred, train_truth, window_metrics, in_sample_by)
 
         results.append(
             BacktestResult(
@@ -771,6 +1004,8 @@ def backtest(
                 metrics=scores,
                 train_metrics=train_scores,
                 prediction=pred if keep_predictions else None,
+                forecast_logp=window.forecast_logp if keep_predictions else None,
+                truth=truth if keep_predictions else None,
             )
         )
     return results
@@ -780,7 +1015,12 @@ def results_to_dataframe(results: list[BacktestResult]):
     """Flatten backtest results into a ``pandas.DataFrame``.
 
     One row per window: split points, walltimes, one column per metric, and
-    ``train_``-prefixed columns for in-sample metrics when present.
+    ``train_``-prefixed columns for in-sample metrics when present. For
+    results of ``backtest(by=...)``, one row per window and per combination of
+    the ``by`` coordinates (``step`` in place of ``time_future``, see
+    :data:`~pymc_forecast.data.STEP_DIM`); a shorter
+    final window has fewer step rows, with no padding by missing values, and
+    an in-sample value repeats on each step row of its window.
 
     Parameters
     ----------
@@ -790,23 +1030,42 @@ def results_to_dataframe(results: list[BacktestResult]):
     Returns
     -------
     pandas.DataFrame
-        Columns ``t0``, ``t1``, ``t2``, ``num_samples``, ``train_walltime``,
-        ``test_walltime``, then one per metric and one ``train_<name>`` per
-        in-sample metric; ``prediction`` is not included.
+        Columns ``t0``, ``t1``, ``t2``, then one per ``by`` dim in the order
+        given (with ``by``), then ``num_samples``, ``train_walltime``,
+        ``test_walltime``, then one per metric (``log_score`` among them with
+        ``log_score=True``) and one ``train_<name>`` per in-sample metric;
+        ``prediction``, ``truth`` and ``forecast_logp`` are not included.
     """
     import pandas as pd
 
-    rows = []
-    for r in results:
-        row: dict[str, Any] = {
-            "t0": r.t0,
-            "t1": r.t1,
-            "t2": r.t2,
-            "num_samples": r.num_samples,
-            "train_walltime": r.train_walltime,
-            "test_walltime": r.test_walltime,
+    frames = []
+    for result in results:
+        scores = {
+            **result.metrics,
+            **{f"train_{name}": score for name, score in result.train_metrics.items()},
         }
-        row.update(r.metrics)
-        row.update({f"train_{k}": v for k, v in r.train_metrics.items()})
-        rows.append(row)
-    return pd.DataFrame(rows)
+        # Every metric of a result of backtest(by=...) is a DataArray over the by dims.
+        by_dims = next(
+            (
+                list(score.dims)
+                for score in result.metrics.values()
+                if isinstance(score, xr.DataArray)
+            ),
+            None,
+        )
+        if by_dims is None:
+            frame = pd.DataFrame([scores])
+        else:
+            # A score over fewer dims, such as an in-sample score without step,
+            # repeats on each row it covers.
+            dataset = xr.Dataset(scores).reset_coords(drop=True)
+            frame = dataset.to_dataframe(dim_order=by_dims).reset_index()
+        window = {"t0": result.t0, "t1": result.t1, "t2": result.t2}
+        timing = {
+            "num_samples": result.num_samples,
+            "train_walltime": result.train_walltime,
+            "test_walltime": result.test_walltime,
+        }
+        columns = [*window, *(by_dims or []), *timing, *scores]
+        frames.append(frame.assign(**window, **timing)[columns])
+    return pd.concat(frames, ignore_index=True) if frames else pd.DataFrame()
