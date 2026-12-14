@@ -12,6 +12,7 @@ from scipy import stats
 
 from pymc_forecast._dist import unregistered_random_variables
 from pymc_forecast.data import null_covariates
+from pymc_forecast.exceptions import HorizonError
 from pymc_forecast.forecaster import BaseForecaster
 from pymc_forecast.gaussian import predict_mvn
 from pymc_forecast.model import Horizon, innovations, predict
@@ -375,8 +376,10 @@ def _with_a_week_added(truth):
 )
 def test_truth_that_does_not_cover_the_forecast_exactly_raises(make_truth):
     *inputs, truth = _panel_inputs()
-    with pytest.raises(ValueError, match="truth"):
+    with pytest.raises(ValueError, match="truth") as error:
         _predictions(_panel_model, *inputs, truth=make_truth(truth))
+    # A wrong truth is an argument error, not an error of the model.
+    assert not isinstance(error.value, HorizonError)
 
 
 class TestVarNames:
@@ -485,7 +488,7 @@ def test_model_the_log_score_cannot_handle_is_rejected_before_sampling(model_fn,
 
     monkeypatch.setattr(pm, "sample_posterior_predictive", sampling_started)
     *inputs, truth = _level_inputs()
-    with pytest.raises(ValueError, match=rule):
+    with pytest.raises(HorizonError, match=rule):
         _predictions(model_fn, *inputs, truth=truth)
 
 

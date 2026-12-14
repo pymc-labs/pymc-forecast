@@ -842,7 +842,8 @@ def backtest(
         ``by`` against the dims of the transformed prediction, when the first
         window is scored. With ``log_score=True``, the errors of
         :func:`~pymc_forecast.prediction.forecast` for a truth or a model the
-        log score cannot handle propagate.
+        log score cannot handle propagate (a model it cannot handle raises
+        :class:`~pymc_forecast.exceptions.HorizonError`, a ``ValueError``).
     TypeError
         Before any fit, if ``data`` is a ``Dataset`` and ``forecast_fn`` is
         not given, or ``batch_size`` is set and a method of

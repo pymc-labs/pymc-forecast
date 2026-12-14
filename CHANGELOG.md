@@ -26,8 +26,8 @@ breaking change, made only in a minor release and called out here.
   `ValueError` when the metrics that `per_window_metrics` returns name a
   metric `log_score`
   ([#102](https://github.com/pymc-labs/pymc-forecast/issues/102)).
-- `truth` raises `ValueError` before predictive sampling, with a message
-  that names the rule that failed, for a model whose `forecast_logp` would
+- `truth` raises `HorizonError`, a `ValueError`, before predictive sampling,
+  with a message that names the rule that failed, for a model whose `forecast_logp` would
   be missing or wrong: `forecast` is not a random variable of the model (the
   `ssoe` models, or any `forecast` computed as a Deterministic); `forecast`
   is registered without dims, so the truth cannot be aligned to it; the

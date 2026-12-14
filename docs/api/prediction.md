@@ -5,7 +5,9 @@ Pass the ground-truth values over the forecast horizon as `truth` to
 the truth under the model for each draw, with the dims of `forecast`. A model
 whose `forecast` has no density per element built from the model's own
 variables (the `ssoe` models, `pm.Censored`, `pm.CustomDist`, `predict_mvn`)
-is rejected with a `ValueError` before sampling; `forecast` lists every rule.
+is rejected before sampling with a `HorizonError` (a `ValueError`) that names
+the rule, or with PyMC's own `NotImplementedError` when PyMC has no density for
+it; `forecast` lists every rule.
 
 ```{eval-rst}
 .. automodule:: pymc_forecast.prediction

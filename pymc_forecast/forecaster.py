@@ -388,8 +388,8 @@ class BaseForecaster(abc.ABC):
             ``num_samples`` are given; if ``batch_size`` is not positive;
             (HMC/Pathfinder) if ``num_samples`` is not positive; or if
             ``truth`` breaks the rules of
-            :func:`pymc_forecast.prediction.forecast`, including ``truth``
-            for a kind of model it rejects.
+            :func:`pymc_forecast.prediction.forecast` on coverage, labels and
+            count models.
         pymc_forecast.exceptions.AlignmentError
             If ``horizon`` or ``future_index`` is given for a model fit with
             covariates; if ``horizon`` is negative, not an integer, or the
@@ -405,7 +405,9 @@ class BaseForecaster(abc.ABC):
             declares without dims. ``"time"`` must match the training window,
             not ``"time_future"``. The posterior is not reindexed.
         pymc_forecast.exceptions.HorizonError
-            If the resulting horizon is empty (e.g. ``horizon=0``).
+            If the resulting horizon is empty (e.g. ``horizon=0``), or if
+            ``truth`` is given for a kind of model that
+            :func:`pymc_forecast.prediction.forecast` rejects.
         TypeError
             If ``posterior`` has no ``posterior`` group.
         """

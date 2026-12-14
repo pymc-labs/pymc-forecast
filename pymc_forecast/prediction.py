@@ -493,7 +493,7 @@ def _aligned_truth(truth, model: pm.Model, dims: tuple[str, ...]) -> np.ndarray:
 def _forecast_log_density(model: pm.Model, rv, value: np.ndarray, dims: tuple[str, ...]):
     """The log density of ``value`` under ``rv``, the model's ``"forecast"`` variable.
 
-    Raises ``ValueError``, naming the rule, when it is joint over some of
+    Raises ``HorizonError``, naming the rule, when it is joint over some of
     ``dims`` (the dims of ``rv``) instead of one value per element, or when
     it depends on random variables the model does not register. PyMC derives
     some densities (``Censored``, ``CustomDist(dist=...)``) from a cloned
@@ -510,7 +510,7 @@ def _forecast_log_density(model: pm.Model, rv, value: np.ndarray, dims: tuple[st
             "(as in predict_mvn models, which are joint over time_future), not one value per "
             "element; truth needs a density per element"
         )
-        raise ValueError(msg)
+        raise HorizonError(msg)
     outside = unregistered_random_variables([logp], model)
     if outside:
         names = sorted({var.name or type(var.owner.op).__name__ for var in outside})
@@ -520,18 +520,22 @@ def _forecast_log_density(model: pm.Model, rv, value: np.ndarray, dims: tuple[st
             "instead of taking from the posterior. pm.Censored, pm.CustomDist(dist=...) and "
             "a Deterministic that wraps a random variable are not supported"
         )
-        raise ValueError(msg)
+        raise HorizonError(msg)
     return logp
 
 
 def _add_forecast_logp(model: pm.Model, truth) -> None:
-    """Register the log density of ``truth`` under ``"forecast"`` as a Deterministic."""
+    """Register the log density of ``truth`` under ``"forecast"`` as a Deterministic.
+
+    A model the log density cannot be built for raises ``HorizonError``; a
+    ``truth`` that does not fit the forecast raises ``ValueError``.
+    """
     if FORECAST_LOGP_VAR in model.named_vars:
         msg = (
             f"truth records the log density as '{FORECAST_LOGP_VAR}', but the model already "
             f"has a variable named '{FORECAST_LOGP_VAR}'; rename the model's variable"
         )
-        raise ValueError(msg)
+        raise HorizonError(msg)
     rv = model[FORECAST_VAR]
     if not any(rv is model_rv for model_rv in model.basic_RVs):
         msg = (
@@ -539,7 +543,7 @@ def _add_forecast_logp(model: pm.Model, truth) -> None:
             "not a random variable of the model: it is computed from other variables (as in "
             "the ssoe models), so it has no density of its own to evaluate"
         )
-        raise ValueError(msg)
+        raise HorizonError(msg)
     dims = model.named_vars_to_dims.get(FORECAST_VAR)
     if dims is None or None in dims:
         msg = (
@@ -548,7 +552,7 @@ def _add_forecast_logp(model: pm.Model, truth) -> None:
             f"'{FORECAST_LOGP_VAR}' has no dims to take; register '{FORECAST_VAR}' with "
             "dims=('time_future', ...)"
         )
-        raise ValueError(msg)
+        raise HorizonError(msg)
     values = np.asarray(_aligned_truth(truth, model, dims), dtype=float)
     missing = np.isnan(values)
     whole = missing | (np.isfinite(values) & (values == np.round(values)))
@@ -616,7 +620,8 @@ def forecast(
     ``truth`` needs a model whose ``"forecast"`` has a density per element
     that PyMC can compute from the model's own variables. Before any
     predictive sampling, these kinds of model are rejected with a
-    ``ValueError`` that names the rule they break:
+    :class:`~pymc_forecast.exceptions.HorizonError` (a ``ValueError``) that
+    names the rule they break:
 
     - ``"forecast"`` is not a random variable of the model but computed from
       other variables, as in the :func:`~pymc_forecast.ssoe.ssoe` models or a
@@ -712,7 +717,9 @@ def forecast(
     pymc_forecast.exceptions.HorizonError
         If ``covariates`` has the same length as ``data`` along ``"time"`` (no
         forecast horizon; shorter covariates raise ``AlignmentError``), or the
-        model body does not register ``"obs"``.
+        model body does not register ``"obs"``. Also, before predictive
+        sampling, if ``truth`` is given for a kind of model listed above as
+        rejected.
     pymc_forecast.exceptions.AlignmentError
         If ``data`` or ``covariates`` cannot be normalized or do not align.
         Also if a non-sample posterior coordinate (any dim other than
@@ -730,9 +737,8 @@ def forecast(
         If ``num_samples`` or ``batch_size`` is not positive. Also if
         ``truth`` does not cover every step and batch element of
         ``"forecast"`` exactly (other dims, other or duplicated labels, or
-        another shape), if it holds a value that is not a whole number for an
-        integer-valued ``"forecast"``, or if ``truth`` is given for a kind of
-        model listed above as rejected. Each is raised before predictive
+        another shape), or if it holds a value that is not a whole number for
+        an integer-valued ``"forecast"``. Each is raised before predictive
         sampling starts.
     TypeError
         If ``posterior`` has no ``posterior`` group.
