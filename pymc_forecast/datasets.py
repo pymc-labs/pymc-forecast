@@ -3,10 +3,11 @@
 :func:`load_bart_od` downloads and caches the complete hourly BART
 origin-destination panel. :func:`load_bart_weekly` and
 :func:`load_bart_weekly_by_origin` derive compact weekly examples from that
-source, :func:`load_victoria_electricity` and :func:`load_us_macro` read small
-CSVs bundled with the package, and :func:`load_m5` downloads the M5 competition
-files once and returns labeled sales and price panels. Every loader returns
-labeled arrays; :func:`load_m5` adds the identifier, calendar, and weight tables.
+source, :func:`load_victoria_electricity`, :func:`load_us_macro` and
+:func:`load_us_inflation` read small CSVs bundled with the package, and
+:func:`load_m5` downloads the M5 competition files once and returns labeled
+sales and price panels. Every loader returns labeled arrays; :func:`load_m5`
+adds the identifier, calendar, and weight tables.
 """
 
 import importlib.resources
@@ -28,6 +29,7 @@ __all__ = [
     "load_bart_weekly",
     "load_bart_weekly_by_origin",
     "load_m5",
+    "load_us_inflation",
     "load_us_macro",
     "load_victoria_electricity",
 ]
@@ -227,6 +229,44 @@ def load_us_macro() -> xr.DataArray:
         dims=(TIME_DIM, "series"),
         coords={TIME_DIM: index, "series": names},
         name="levels",
+    )
+
+
+def load_us_inflation() -> xr.DataArray:
+    r"""Load quarterly US inflation for CPI, core CPI, PCE and core PCE.
+
+    The bundled CSV holds quarterly averages of four monthly, seasonally
+    adjusted price indexes from FRED (public domain; sources BLS and BEA),
+    downloaded on 2026-11-08: ``CPIAUCSL`` (CPI, all items), ``CPILFESL``
+    (CPI less food and energy), ``PCEPI`` (PCE price index) and ``PCEPILFE``
+    (PCE less food and energy). The levels run from 1959Q1 to 2026Q3. They
+    are revised data as published at that date, not real-time vintages. The
+    BLS published no CPI for October 2025, so that month of the two CPI
+    series is the geometric mean of September and November 2025. The file is
+    the one numpyro_forecast ships; its ``scripts/build_us_inflation_csv.py``
+    builds it.
+
+    The loader turns the levels :math:`P_t` into annualized quarterly log
+    rates in percent, :math:`400 \, (\log P_t - \log P_{t-1})`, so the rates
+    start in 1959Q2.
+
+    Returns
+    -------
+    xarray.DataArray
+        Rates with dims ``("time", "measure")``; ``time`` is a quarter-start
+        ``DatetimeIndex`` from 1959-04-01 to 2026-07-01 and ``measure`` is
+        ``["cpi", "core_cpi", "pce", "core_pce"]``.
+    """
+    source = importlib.resources.files("pymc_forecast").joinpath("data", "us_inflation.csv")
+    with source.open("r", encoding="utf-8") as handle:
+        levels = pd.read_csv(handle, index_col="quarter", parse_dates=True)
+    rates = 400.0 * np.log(levels).diff().iloc[1:]
+    return xr.DataArray(
+        rates.to_numpy(),
+        dims=(TIME_DIM, "measure"),
+        # The index is named after its CSV column, which xarray reads as a dim name.
+        coords={TIME_DIM: rates.index.rename(None), "measure": list(rates.columns)},
+        name="inflation",
     )
 
 

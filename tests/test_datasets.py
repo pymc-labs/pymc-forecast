@@ -7,6 +7,7 @@ from pymc_forecast.datasets import (
     load_bart_weekly,
     load_bart_weekly_by_origin,
     load_m5,
+    load_us_inflation,
     load_us_macro,
     load_victoria_electricity,
 )
@@ -74,6 +75,19 @@ def test_us_macro():
     assert levels.sizes["time"] == 203
     assert (levels > 0).all()  # levels in billions of chained dollars
     assert float(levels.sel(series="realgdp")[0]) == 2710.349
+
+
+def test_us_inflation():
+    rates = load_us_inflation()
+    assert rates.dims == ("time", "measure")
+    np.testing.assert_array_equal(rates["measure"], ["cpi", "core_cpi", "pce", "core_pce"])
+    # 270 consecutive quarter starts, so a forecast horizon can be appended.
+    np.testing.assert_array_equal(
+        rates["time"], pd.date_range("1959-04-01", "2026-07-01", freq="QS")
+    )
+    assert np.isfinite(rates).all()
+    # The first two core PCE levels in the CSV are 15.515 and 15.598.
+    np.testing.assert_allclose(rates.sel(measure="core_pce")[0], 400 * np.log(15.598 / 15.515))
 
 
 _CALENDAR_HEADER = (

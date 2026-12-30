@@ -57,6 +57,9 @@ notebooks = [
     "ipykernel",
     "nbconvert",
     "impulso>=0.1.3",
+    "preliz",
+    "seaborn",
+    "graphviz",
 ]
 
 [tool.uv]

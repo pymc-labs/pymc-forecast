@@ -25,6 +25,9 @@ Executed end-to-end and re-run in CI with reduced sampling settings.
   forecasting, parameter recovery and expanding-window evaluation.
 - [VAR forecasting with Impulso](var.ipynb) — a VAR(2) on quarterly US growth rates,
   fit by Impulso's Minnesota prior and scored with an expanding-window backtest.
+- [Trend inflation](trend_inflation.ipynb) — US trend inflation from CPI, core CPI, PCE
+  and core PCE: a common random-walk trend, a common transitory shock and stochastic
+  volatility, an eight-quarter forecast, and a backtest against a random-walk benchmark.
 - [Intermittent demand](intermittent_demand.ipynb) — Bernoulli occurrence and positive
   Gamma quantities, stockout zeros, a naive baseline and full-availability scenarios.
 - [Censored demand](censored_demand.ipynb) — an AR(2) with a right-censored normal
@@ -44,6 +47,7 @@ Executed end-to-end and re-run in CI with reduced sampling settings.
 forecasting_univariate
 arma
 var
+trend_inflation
 intermittent_demand
 censored_demand
 inference_methods_comparison
