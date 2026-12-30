@@ -98,6 +98,9 @@ jobs:
           path: ~/.cache/pymc_forecast
           key: pymc-forecast-data-v2
       - run: uv sync --all-extras --group notebooks
+      # trend_inflation.ipynb renders its model graph with the `dot` binary.
+      - if: matrix.python-version == '3.12'
+        run: sudo apt-get update && sudo apt-get install -y graphviz
       - name: Execute example notebooks (reduced settings)
         env:
           PYMC_FORECAST_SMOKE_TEST: "1"

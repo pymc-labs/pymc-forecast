@@ -8,6 +8,18 @@ breaking change, made only in a minor release and called out here.
 
 ## Unreleased
 
+- New example notebook, *Trend inflation from four US price measures with
+  stochastic volatility*: a common random-walk trend, a common transitory
+  shock and one gap per measure, each with its own stochastic volatility,
+  written with the functional API (`innovations`, `predict`, `fit_mcmc`,
+  `forecast`). The notebook forecasts core PCE inflation eight quarters ahead
+  and backtests four models against the Atkeson and Ohanian random-walk
+  benchmark with a `forecast_fn` closure. Ported from the
+  [upstream trend-inflation example](https://juanitorduz.github.io/numpyro_forecast/docs/examples/trend_inflation.html).
+  PreliZ, seaborn and graphviz join the `notebooks` dependency group.
+- Add `datasets.load_us_inflation`: annualized quarterly log inflation of the
+  US CPI, core CPI, PCE and core PCE price indexes from 1959Q2 to 2026Q3
+  (FRED, public domain), bundled as a CSV.
 - `predict` no longer rejects zero-inflated and hurdle likelihoods on PyMC
   5.28 with "depends on random variables that are not model variables".
   PyMC 5.28 keeps a mixture component in their log density only to read its
