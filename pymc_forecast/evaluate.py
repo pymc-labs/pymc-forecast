@@ -40,7 +40,6 @@ from pymc_forecast.data import (
 from pymc_forecast.exceptions import AlignmentError, BacktestWindowError
 from pymc_forecast.forecaster import Forecaster
 from pymc_forecast.metrics import (
-    _SAMPLE_DIMS,
     DEFAULT_METRICS,
     Metric,
     _check_by,
@@ -49,6 +48,7 @@ from pymc_forecast.metrics import (
     evaluate_forecast,
 )
 from pymc_forecast.model import FORECAST_VAR, OBS_VAR
+from pymc_forecast.names import RECOGNIZED_SAMPLE_DIMS
 from pymc_forecast.prediction import FORECAST_LOGP_VAR
 
 __all__ = ["BacktestResult", "WindowType", "backtest", "results_to_dataframe"]
@@ -390,7 +390,7 @@ def _num_draws(draws, source: str) -> int:
     if not isinstance(draws, xr.DataArray):
         msg = f"{source} must return an xarray.DataArray of draws, got {type(draws).__name__}"
         raise TypeError(msg)
-    sample_dims = [dim for dim in draws.dims if dim in _SAMPLE_DIMS]
+    sample_dims = [dim for dim in draws.dims if dim in RECOGNIZED_SAMPLE_DIMS]
     if not sample_dims:
         msg = (
             f"{source} must return draws with sample dims, 'chain' and 'draw' or a "

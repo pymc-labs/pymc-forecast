@@ -28,6 +28,10 @@ Executed end-to-end and re-run in CI with reduced sampling settings.
 - [Trend inflation](trend_inflation.ipynb) — US trend inflation from CPI, core CPI, PCE
   and core PCE: a common random-walk trend, a common transitory shock and stochastic
   volatility, an eight-quarter forecast, and a backtest against a random-walk benchmark.
+- [Model stacking](model_stacking.ipynb) — four models of weekly BART ridership combined
+  into one forecast: a backtest of each model, stacking weights by CRPS and by log score
+  learned at each forecast origin from the earlier windows, and a stacked forecast of the
+  next quarter.
 - [Intermittent demand](intermittent_demand.ipynb) — Bernoulli occurrence and positive
   Gamma quantities, stockout zeros, a naive baseline and full-availability scenarios.
 - [Censored demand](censored_demand.ipynb) — an AR(2) with a right-censored normal
@@ -48,6 +52,7 @@ forecasting_univariate
 arma
 var
 trend_inflation
+model_stacking
 intermittent_demand
 censored_demand
 inference_methods_comparison
