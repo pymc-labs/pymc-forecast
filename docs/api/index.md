@@ -15,6 +15,7 @@ names (`pymc_forecast.stacking`, `pymc_forecast.names`).
 - [`pymc_forecast.features`](features.md) — Feature builders: Fourier design matrices and periodic tiling.
 - [`pymc_forecast.datasets`](datasets.md) — Example datasets: BART ridership, Victoria electricity demand, US macro growth, US inflation, and the M5 evaluation panel.
 - [`pymc_forecast.data`](data.md) — Labeled-array helpers: normalization to `DataArray`, time-index extension, alignment checks.
+- [`pymc_forecast.names`](names.md) — Names and sample dims: the `Stacking` names, `RECOGNIZED_SAMPLE_DIMS`, `value_dims`, `flatten_samples`.
 - [`pymc_forecast.priors`](priors.md) — pymc-extras `Prior` interop: declarative, user-injectable priors for the model primitives.
 - [`pymc_forecast.gaussian`](gaussian.md) — Time-correlated Gaussian observation noise: `predict_mvn` and the explicit Gaussian conditional.
 - [`pymc_forecast.markov`](markov.md) — Scan-based Markov latents: `markov_series`.
@@ -36,6 +37,7 @@ stacking
 features
 datasets
 data
+names
 priors
 gaussian
 markov

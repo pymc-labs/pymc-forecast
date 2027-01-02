@@ -75,14 +75,8 @@ import xarray as xr
 
 from pymc_forecast.data import FUTURE_DIM
 from pymc_forecast.evaluate import BacktestResult
-from pymc_forecast.metrics import (
-    _SAMPLE_DIMS,
-    _flatten_samples,
-    _value_dims,
-    crps_empirical,
-    eval_log_score,
-)
-from pymc_forecast.names import Stacking
+from pymc_forecast.metrics import crps_empirical, eval_log_score
+from pymc_forecast.names import RECOGNIZED_SAMPLE_DIMS, Stacking, flatten_samples, value_dims
 
 __all__ = [
     "crps_stacking_weights",
@@ -157,7 +151,7 @@ def _draws_matching_truth(draws, truth) -> xr.DataArray:
     """
     draws = _labeled(draws, "draws", Stacking.MODEL)
     cells = _labeled(truth, "truth").dims
-    if set(_value_dims(draws)) != {*cells, Stacking.MODEL}:
+    if set(value_dims(draws)) != {*cells, Stacking.MODEL}:
         msg = (
             f"draws must have sample dims, '{Stacking.MODEL}' and the dims {cells} of truth; "
             f"got the dims {draws.dims}"
@@ -289,8 +283,10 @@ def mixture_crps_terms(draws, truth) -> xr.Dataset:
         two differ on the coordinates of a shared dim.
     """
     draws = _draws_matching_truth(draws, truth)
-    samples = _flatten_samples(draws, "draws").astype(np.float64, copy=False)
-    template = draws.isel({dim: 0 for dim in draws.dims if dim in _SAMPLE_DIMS}, drop=True)
+    samples = flatten_samples(draws, "draws").astype(np.float64, copy=False)
+    template = draws.isel(
+        {dim: 0 for dim in draws.dims if dim in RECOGNIZED_SAMPLE_DIMS}, drop=True
+    )
     xr.align(template, truth, join="exact")
     num_draws = samples.shape[0]
     if num_draws < 4:
@@ -533,9 +529,11 @@ def stack_forecasts(draws, weights, *, random_seed=None) -> xr.DataArray:
     """
     draws = _labeled(draws, "draws", Stacking.MODEL)
     weights = _simplex_weights(weights)
-    sample_dims = [dim for dim in draws.dims if dim in _SAMPLE_DIMS]
+    sample_dims = [dim for dim in draws.dims if dim in RECOGNIZED_SAMPLE_DIMS]
     if not sample_dims:
-        msg = f"draws need a sample dim (one of {_SAMPLE_DIMS}); got the dims {draws.dims}"
+        msg = (
+            f"draws need a sample dim (one of {RECOGNIZED_SAMPLE_DIMS}); got the dims {draws.dims}"
+        )
         raise ValueError(msg)
     draws = draws.transpose(*sample_dims, ..., Stacking.MODEL)
     template = draws.isel({dim: 0 for dim in sample_dims}, drop=True)
@@ -919,7 +917,7 @@ def _log_predictive_density(forecast_logp: xr.DataArray) -> tuple[np.ndarray, np
     that carry the mean. The second is zero where no draw gives the truth any
     density and is clipped at :math:`S`, which rounding would otherwise pass.
     """
-    dims = _value_dims(forecast_logp)
+    dims = value_dims(forecast_logp)
     log_density = eval_log_score(forecast_logp, by=dims).values
     num_draws = forecast_logp.size // log_density.size
     with np.errstate(invalid="ignore"):
@@ -932,13 +930,13 @@ def _log_predictive_density(forecast_logp: xr.DataArray) -> tuple[np.ndarray, np
 def _window_draws(name, window: int, result: BacktestResult) -> np.ndarray:
     """The draws of one window on the cells of its truth, draws first; raise on other dims."""
     truth = result.truth
-    if set(_value_dims(result.prediction)) != set(truth.dims):
+    if set(value_dims(result.prediction)) != set(truth.dims):
         msg = (
             f"{_describe(name, window, result)}: the prediction has the value dims "
-            f"{_value_dims(result.prediction)}, but its truth has {truth.dims}"
+            f"{value_dims(result.prediction)}, but its truth has {truth.dims}"
         )
         raise ValueError(msg)
-    return _flatten_samples(_aligned(result.prediction, truth), "prediction")
+    return flatten_samples(_aligned(result.prediction, truth), "prediction")
 
 
 def _stack_draws(windows: Mapping[str, Sequence[BacktestResult]]) -> np.ndarray:

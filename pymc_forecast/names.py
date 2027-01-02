@@ -1,9 +1,15 @@
-"""Names of the dims, coordinates and variables that the stacking functions add.
+"""Names of dims, coordinates and variables, and the sample dims of a labeled array.
 
-The functions of :mod:`pymc_forecast.stacking` find their inputs by these
-names and write them on their results, and user code types them, as in
+:class:`Stacking` holds the names that the stacking functions add. The
+functions of :mod:`pymc_forecast.stacking` find their inputs by these names
+and write them on their results, and user code types them, as in
 ``cells["draws"]`` or ``terms.mean(["window", "step"])``. A rename is a
 breaking change.
+
+:data:`RECOGNIZED_SAMPLE_DIMS`, :func:`value_dims` and
+:func:`flatten_samples` say which dims of a labeled array are sample dims.
+The metrics, the backtest and the stacking functions read draws through
+them.
 
 The names of the prediction outputs are module constants elsewhere: the dims
 in :mod:`pymc_forecast.data`, the variables in :mod:`pymc_forecast.model` and
@@ -12,9 +18,12 @@ in :mod:`pymc_forecast.data`, the variables in :mod:`pymc_forecast.model` and
 
 from typing import Final
 
-from pymc_forecast.data import FUTURE_DIM, STEP_DIM
+import numpy as np
+import xarray as xr
 
-__all__ = ["Stacking"]
+from pymc_forecast.data import FUTURE_DIM, SAMPLE_DIMS, STEP_DIM
+
+__all__ = ["RECOGNIZED_SAMPLE_DIMS", "Stacking", "flatten_samples", "value_dims"]
 
 
 class Stacking:
@@ -82,3 +91,65 @@ class Stacking:
     B: Final = "b"
     WEIGHTS: Final = "weights"
     GAP: Final = "gap"
+
+
+RECOGNIZED_SAMPLE_DIMS: Final = (*SAMPLE_DIMS, Stacking.SAMPLE)
+"""Dim names recognized as sample dims of a labeled array: ``chain``, ``draw`` and ``sample``.
+
+:data:`~pymc_forecast.data.SAMPLE_DIMS` is the pair ``chain`` and ``draw``
+that every prediction output has. ``sample`` is one flat dim of draws, such
+as the one that :func:`~pymc_forecast.stacking.stacking_cells` writes.
+"""
+
+
+def value_dims(array: xr.DataArray) -> tuple[str, ...]:
+    """Return the value dims of a labeled array: its dims that are not sample dims.
+
+    Parameters
+    ----------
+    array : xarray.DataArray
+        Draws, such as a prediction.
+
+    Returns
+    -------
+    tuple of str
+        The dims of ``array`` that are not in :data:`RECOGNIZED_SAMPLE_DIMS`,
+        in their order.
+    """
+    return tuple(dim for dim in array.dims if dim not in RECOGNIZED_SAMPLE_DIMS)
+
+
+def flatten_samples(array, called: str) -> np.ndarray:
+    """Return ``array`` as NumPy with one sample axis first.
+
+    Parameters
+    ----------
+    array : xarray.DataArray or array-like
+        Draws. A labeled ``array`` has its sample dims stacked into the first
+        axis, ahead of its value dims in their order. Other input is taken
+        as it is.
+    called : str
+        How the error message names ``array``, such as ``"prediction"``.
+
+    Returns
+    -------
+    numpy.ndarray
+        The draws. For a labeled ``array``, the first axis has one entry per
+        draw and the other axes are the value dims.
+
+    Raises
+    ------
+    ValueError
+        If a labeled ``array`` has no sample dim.
+    """
+    if not isinstance(array, xr.DataArray):
+        return np.asarray(array)
+    sample_dims = [dim for dim in array.dims if dim in RECOGNIZED_SAMPLE_DIMS]
+    if not sample_dims:
+        msg = (
+            f"a labeled {called} needs a sample dimension (one of {RECOGNIZED_SAMPLE_DIMS}); "
+            f"got dims {array.dims}"
+        )
+        raise ValueError(msg)
+    values = array.transpose(*sample_dims, *value_dims(array)).values
+    return values.reshape(-1, *values.shape[len(sample_dims) :])

@@ -19,11 +19,16 @@ breaking change, made only in a minor release and called out here.
   densities, `stacking_weights` and `log_score` do the same by log score.
   `stack_forecasts` draws sample paths from the mixture. These six functions
   take and return labeled arrays, and all seven are imported from
-  `pymc_forecast.stacking`. The dims, coordinates and variables that they
-  add have fixed names, the attributes of `pymc_forecast.names.Stacking`.
+  `pymc_forecast.stacking`.
   Ported from
   [numpyro_forecast #390](https://github.com/juanitorduz/numpyro_forecast/pull/390);
   the reuse of MCMC fits between windows (`make_psis_fit`) is not ported.
+- New module `pymc_forecast.names`. The class `Stacking` holds the names of
+  the dims, coordinates and variables that the stacking functions add.
+  `RECOGNIZED_SAMPLE_DIMS` (`chain`, `draw`, `sample`), `value_dims` and
+  `flatten_samples` say which dims of a labeled array are sample dims; they
+  were private helpers of `pymc_forecast.metrics`, and the metrics, the
+  backtest and the stacking functions now import them from this module.
 - New example notebook, *Model stacking*: four models of weekly BART
   ridership, a backtest of each, stacking weights by CRPS and by log score
   learned at each forecast origin from the earlier windows, and a stacked
