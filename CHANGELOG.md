@@ -19,7 +19,8 @@ breaking change, made only in a minor release and called out here.
   densities, `stacking_weights` and `log_score` do the same by log score.
   `stack_forecasts` draws sample paths from the mixture. These six functions
   take and return labeled arrays, and all seven are imported from
-  `pymc_forecast.stacking`.
+  `pymc_forecast.stacking`. The dims, coordinates and variables that they
+  add have fixed names, the attributes of `pymc_forecast.names.Stacking`.
   Ported from
   [numpyro_forecast #390](https://github.com/juanitorduz/numpyro_forecast/pull/390);
   the reuse of MCMC fits between windows (`make_psis_fit`) is not ported.

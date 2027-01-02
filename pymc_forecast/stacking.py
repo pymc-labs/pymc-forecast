@@ -52,7 +52,9 @@ windows. To keep some models, select them along ``model``
 (``terms.sel(model=names)``); ``model_other`` follows. Weights may have dims
 that the cells do not have, such as a ``forecast`` dim with one weight vector
 per candidate forecast: :func:`mixture_crps` and :func:`log_score` then
-return one score per entry.
+return one score per entry. The dims, coordinates and variables that these
+functions add have fixed names, the attributes of
+:class:`~pymc_forecast.names.Stacking`.
 
 Learn the weights on some windows and score them on other windows, and report
 the score of equal weights next to the result.
@@ -71,7 +73,7 @@ from itertools import pairwise
 import numpy as np
 import xarray as xr
 
-from pymc_forecast.data import FUTURE_DIM, STEP_DIM
+from pymc_forecast.data import FUTURE_DIM
 from pymc_forecast.evaluate import BacktestResult
 from pymc_forecast.metrics import (
     _SAMPLE_DIMS,
@@ -80,6 +82,7 @@ from pymc_forecast.metrics import (
     crps_empirical,
     eval_log_score,
 )
+from pymc_forecast.names import Stacking
 
 __all__ = [
     "crps_stacking_weights",
@@ -90,11 +93,6 @@ __all__ = [
     "stacking_cells",
     "stacking_weights",
 ]
-
-_SAMPLE = "sample"
-_WINDOW = "window"
-_MODEL = "model"
-_MODEL_OTHER = "model_other"
 
 
 def _labeled(array, called: str, *dims: str) -> xr.DataArray:
@@ -115,15 +113,15 @@ def _simplex_weights(weights) -> xr.DataArray:
     The sum along ``model`` may differ from one by the square root of the
     machine epsilon of the weights' dtype (``1.5e-8`` for ``float64``).
     """
-    weights = _labeled(weights, "weights", _MODEL)
+    weights = _labeled(weights, "weights", Stacking.MODEL)
     if not np.issubdtype(weights.dtype, np.floating):
         weights = weights.astype(float)  # a one-hot boolean or integer mask
     tolerance = float(np.sqrt(np.finfo(weights.dtype).eps))
-    total = weights.sum(_MODEL).values
+    total = weights.sum(Stacking.MODEL).values
     # A missing or infinite weight fails one of the two comparisons.
     if not ((weights.values >= 0).all() and (np.abs(total - 1.0) <= tolerance).all()):
         msg = (
-            f"weights must be finite, not negative, and sum to one along '{_MODEL}' "
+            f"weights must be finite, not negative, and sum to one along '{Stacking.MODEL}' "
             f"within {tolerance:.1e}; divide them by their sum"
         )
         raise ValueError(msg)
@@ -136,9 +134,9 @@ def _follow_model(b) -> xr.DataArray:
     ``terms.sel(model=names)`` selects along ``model`` only. The two dims
     name the same models, so the second one follows the first.
     """
-    b = _labeled(b, "b", _MODEL, _MODEL_OTHER)
-    if _MODEL in b.indexes and _MODEL_OTHER in b.indexes:
-        b = b.sel({_MODEL_OTHER: b.indexes[_MODEL]})
+    b = _labeled(b, "b", Stacking.MODEL, Stacking.MODEL_OTHER)
+    if Stacking.MODEL in b.indexes and Stacking.MODEL_OTHER in b.indexes:
+        b = b.sel({Stacking.MODEL_OTHER: b.indexes[Stacking.MODEL]})
     return b
 
 
@@ -152,10 +150,75 @@ def _on_cells(array: xr.DataArray, template: xr.DataArray, called: str) -> np.nd
     return array.broadcast_like(template).transpose(*template.dims).values
 
 
+def _draws_matching_truth(draws, truth) -> xr.DataArray:
+    """``draws`` with model labels, on the sample dims, the dims of ``truth`` and ``model``.
+
+    The dims come back in that order. Raise if ``draws`` has other dims.
+    """
+    draws = _labeled(draws, "draws", Stacking.MODEL)
+    cells = _labeled(truth, "truth").dims
+    if set(_value_dims(draws)) != {*cells, Stacking.MODEL}:
+        msg = (
+            f"draws must have sample dims, '{Stacking.MODEL}' and the dims {cells} of truth; "
+            f"got the dims {draws.dims}"
+        )
+        raise ValueError(msg)
+    if Stacking.MODEL not in draws.indexes:
+        # Positions as labels: a later selection along model must reach model_other too.
+        draws = draws.assign_coords({Stacking.MODEL: np.arange(draws.sizes[Stacking.MODEL])})
+    return draws.transpose(..., *cells, Stacking.MODEL)
+
+
 def _half_mean_difference(z: np.ndarray) -> np.ndarray:
     """Half the mean of ``|z[i] - z[j]|`` over all pairs of draws (axis 0), from one sort."""
     center = z.mean(axis=0)
     return np.abs(z - center).mean(axis=0) - crps_empirical(z, center)
+
+
+def _absolute_error_term(samples: np.ndarray, truth: np.ndarray) -> np.ndarray:
+    """The term ``a``: the mean of ``|x_k[i] - y|`` over the draws, for each cell and model."""
+    return np.abs(samples - truth[..., None]).mean(axis=0)
+
+
+def _cross_mean_distance(first: np.ndarray, second: np.ndarray) -> np.ndarray:
+    """The mean of ``|first_k[i] - second_l[j]|`` over all pairs of draws, for each model pair.
+
+    It is four times the half mean difference of the two sets pooled, minus
+    that of each set.
+    """
+    spread_first, spread_second = _half_mean_difference(first), _half_mean_difference(second)
+    num_models = first.shape[-1]
+    cross = np.empty((*spread_first.shape, num_models))
+    for k in range(num_models):
+        for other in range(num_models):
+            pooled = np.concatenate([first[..., k], second[..., other]])
+            cross[..., k, other] = (
+                4.0 * _half_mean_difference(pooled)
+                - spread_first[..., k]
+                - spread_second[..., other]
+            )
+    return cross
+
+
+def _model_distance_term(samples: np.ndarray) -> np.ndarray:
+    """The term ``b``, between the two halves of the draws and symmetric in the two models."""
+    half = samples.shape[0] // 2
+    cross = _cross_mean_distance(samples[:half], samples[half : 2 * half])
+    return 0.5 * (cross + np.swapaxes(cross, -1, -2))
+
+
+def _terms_dataset(template: xr.DataArray, a: np.ndarray, b: np.ndarray) -> xr.Dataset:
+    """Label the two terms: ``a`` as ``template``, ``b`` with ``model_other`` as its last dim."""
+    return xr.Dataset(
+        {
+            Stacking.A: template.copy(data=a),
+            Stacking.B: xr.DataArray(
+                b,
+                dims=(*template.dims, Stacking.MODEL_OTHER),
+                coords={**template.coords, Stacking.MODEL_OTHER: template[Stacking.MODEL].values},
+            ),
+        }
+    )
 
 
 def mixture_crps_terms(draws, truth) -> xr.Dataset:
@@ -225,56 +288,22 @@ def mixture_crps_terms(draws, truth) -> xr.Dataset:
         draws; if its other dims are not the dims of ``truth``; or if the
         two differ on the coordinates of a shared dim.
     """
-    draws = _labeled(draws, "draws", _MODEL)
-    cells = _labeled(truth, "truth").dims
-    if set(_value_dims(draws)) != {*cells, _MODEL}:
-        msg = (
-            f"draws must have sample dims, '{_MODEL}' and the dims {cells} of truth; "
-            f"got the dims {draws.dims}"
-        )
-        raise ValueError(msg)
-    if _MODEL not in draws.indexes:
-        # Positions as labels: a later selection along model must reach model_other too.
-        draws = draws.assign_coords({_MODEL: np.arange(draws.sizes[_MODEL])})
-    draws = draws.transpose(..., *cells, _MODEL)
+    draws = _draws_matching_truth(draws, truth)
     samples = _flatten_samples(draws, "draws").astype(np.float64, copy=False)
     template = draws.isel({dim: 0 for dim in draws.dims if dim in _SAMPLE_DIMS}, drop=True)
     xr.align(template, truth, join="exact")
-    num_draws, num_models = samples.shape[0], samples.shape[-1]
+    num_draws = samples.shape[0]
     if num_draws < 4:
         msg = f"mixture_crps_terms needs at least 4 draws, got {num_draws}: each half needs 2"
         raise ValueError(msg)
 
-    a = np.abs(samples - truth.values[..., None]).mean(axis=0)
-    half = num_draws // 2
-    first, second = samples[:half], samples[half : 2 * half]
-    spread_first, spread_second = _half_mean_difference(first), _half_mean_difference(second)
-    # cross[..., k, l] is the mean of |first_k[i] - second_l[j]| over all pairs of draws:
-    # four times the half mean difference of the two sets pooled, minus that of each set.
-    cross = np.empty((*a.shape, num_models))
-    for k in range(num_models):
-        for other in range(num_models):
-            pooled = np.concatenate([first[..., k], second[..., other]])
-            cross[..., k, other] = (
-                4.0 * _half_mean_difference(pooled)
-                - spread_first[..., k]
-                - spread_second[..., other]
-            )
-    b = 0.5 * (cross + np.swapaxes(cross, -1, -2))
+    a = _absolute_error_term(samples, truth.values)
+    b = _model_distance_term(samples)
     # A missing truth or a missing draw of one model: the cell is missing for every model.
     missing = np.isnan(a).any(axis=-1)
     a[missing] = np.nan
     b[missing] = np.nan
-    return xr.Dataset(
-        {
-            "a": template.copy(data=a),
-            "b": xr.DataArray(
-                b,
-                dims=(*template.dims, _MODEL_OTHER),
-                coords={**template.coords, _MODEL_OTHER: template[_MODEL].values},
-            ),
-        }
-    )
+    return _terms_dataset(template, a, b)
 
 
 def mixture_crps(a, b, weights) -> xr.DataArray:
@@ -324,13 +353,13 @@ def mixture_crps(a, b, weights) -> xr.DataArray:
         or ``model_other``; if the weights are not on the simplex; or if two
         arguments differ on the coordinates of a shared dim.
     """
-    a = _labeled(a, "a", _MODEL)
+    a = _labeled(a, "a", Stacking.MODEL)
     b = _follow_model(b)
     weights = _simplex_weights(weights)
-    other = weights.rename({_MODEL: _MODEL_OTHER})
+    other = weights.rename({Stacking.MODEL: Stacking.MODEL_OTHER})
     with xr.set_options(arithmetic_join="exact"):
-        spread = xr.dot(weights, b, other, dim=[_MODEL, _MODEL_OTHER])
-        return xr.dot(a, weights, dim=_MODEL) - 0.5 * spread
+        spread = xr.dot(weights, b, other, dim=[Stacking.MODEL, Stacking.MODEL_OTHER])
+        return xr.dot(a, weights, dim=Stacking.MODEL) - 0.5 * spread
 
 
 def _solve_crps_weights(
@@ -428,23 +457,23 @@ def crps_stacking_weights(a, b, *, tol: float = 1e-6, max_iter: int = 10_000) ->
         ``model`` and ``model_other`` (take the mean of the terms over the
         cell dims first), or if the two differ on the ``model`` labels.
     """
-    a = _labeled(a, "a", _MODEL)
+    a = _labeled(a, "a", Stacking.MODEL)
     b = _follow_model(b)
-    if a.dims != (_MODEL,) or set(b.dims) != {_MODEL, _MODEL_OTHER}:
+    if a.dims != (Stacking.MODEL,) or set(b.dims) != {Stacking.MODEL, Stacking.MODEL_OTHER}:
         msg = (
-            f"a must have the one dim '{_MODEL}' and b the dims '{_MODEL}' and "
-            f"'{_MODEL_OTHER}', but a has {a.dims} and b has {b.dims}: take the mean of the "
-            'terms over the cell dims first, for example terms.mean(["window", "step"])'
+            f"a must have the one dim '{Stacking.MODEL}' and b the dims '{Stacking.MODEL}' and "
+            f"'{Stacking.MODEL_OTHER}', but a has {a.dims} and b has {b.dims}: take the mean of "
+            'the terms over the cell dims first, for example terms.mean(["window", "step"])'
         )
         raise ValueError(msg)
     xr.align(a, b, join="exact")
     weights, gap = _solve_crps_weights(
         a.values.astype(float),
-        b.transpose(_MODEL, _MODEL_OTHER).values.astype(float),
+        b.transpose(Stacking.MODEL, Stacking.MODEL_OTHER).values.astype(float),
         tol,
         max_iter,
     )
-    return xr.Dataset({"weights": a.copy(data=weights), "gap": gap})
+    return xr.Dataset({Stacking.WEIGHTS: a.copy(data=weights), Stacking.GAP: gap})
 
 
 def stack_forecasts(draws, weights, *, random_seed=None) -> xr.DataArray:
@@ -502,13 +531,13 @@ def stack_forecasts(draws, weights, *, random_seed=None) -> xr.DataArray:
     Tilmann Gneiting, Roopesh Ranjan (2013). "Combining predictive
     distributions". *Electronic Journal of Statistics*.
     """
-    draws = _labeled(draws, "draws", _MODEL)
+    draws = _labeled(draws, "draws", Stacking.MODEL)
     weights = _simplex_weights(weights)
     sample_dims = [dim for dim in draws.dims if dim in _SAMPLE_DIMS]
     if not sample_dims:
         msg = f"draws need a sample dim (one of {_SAMPLE_DIMS}); got the dims {draws.dims}"
         raise ValueError(msg)
-    draws = draws.transpose(*sample_dims, ..., _MODEL)
+    draws = draws.transpose(*sample_dims, ..., Stacking.MODEL)
     template = draws.isel({dim: 0 for dim in sample_dims}, drop=True)
     cumulative = np.cumsum(_on_cells(weights, template, "weights"), axis=-1)
     values = draws.values.reshape(-1, *cumulative.shape)
@@ -520,7 +549,7 @@ def stack_forecasts(draws, weights, *, random_seed=None) -> xr.DataArray:
     # that rounds to 1.0 never selects a last model of weight zero.
     skipped = (u >= cumulative[..., :-1]) & (cumulative[..., :-1] < cumulative[..., -1:])
     paths = np.take_along_axis(values, skipped.sum(axis=-1, keepdims=True), axis=-1)
-    stacked = draws.isel({_MODEL: 0}, drop=True)
+    stacked = draws.isel({Stacking.MODEL: 0}, drop=True)
     return stacked.copy(data=paths.reshape(stacked.shape))
 
 
@@ -562,11 +591,11 @@ def log_score(log_density, weights) -> xr.DataArray:
         If an argument has no ``model`` dim; if the weights are not on the
         simplex; or if the two differ on the coordinates of a shared dim.
     """
-    log_density = _labeled(log_density, "log_density", _MODEL)
+    log_density = _labeled(log_density, "log_density", Stacking.MODEL)
     weights = _simplex_weights(weights)
     # The log of a weight of zero is minus infinity, and a missing log density stays missing.
     with xr.set_options(arithmetic_join="exact"), np.errstate(divide="ignore", invalid="ignore"):
-        return (log_density + np.log(weights)).reduce(np.logaddexp.reduce, dim=_MODEL)
+        return (log_density + np.log(weights)).reduce(np.logaddexp.reduce, dim=Stacking.MODEL)
 
 
 def _score_and_gradient(
@@ -734,21 +763,23 @@ def stacking_weights(
     Stacking to Average Bayesian Predictive Distributions". *Bayesian
     Analysis*.
     """
-    log_density = _labeled(log_density, "log_density", _MODEL).transpose(..., _MODEL)
-    template = log_density.isel({_MODEL: 0}, drop=True)
+    log_density = _labeled(log_density, "log_density", Stacking.MODEL).transpose(
+        ..., Stacking.MODEL
+    )
+    template = log_density.isel({Stacking.MODEL: 0}, drop=True)
     if cell_weights is None:
         pi = np.ones(template.shape)
     else:
         pi = _on_cells(_labeled(cell_weights, "cell_weights"), template, "cell_weights")
-    num_models = log_density.sizes[_MODEL]
+    num_models = log_density.sizes[Stacking.MODEL]
     weights, gap = _solve_log_score_weights(
         log_density.values.reshape(-1, num_models).astype(float),
         pi.ravel().astype(float),
         tol,
         max_iter,
     )
-    weights = xr.DataArray(weights, dims=_MODEL, coords=log_density[_MODEL].coords)
-    return xr.Dataset({"weights": weights, "gap": gap})
+    weights = xr.DataArray(weights, dims=Stacking.MODEL, coords=log_density[Stacking.MODEL].coords)
+    return xr.Dataset({Stacking.WEIGHTS: weights, Stacking.GAP: gap})
 
 
 def _describe(name, window: int, result: BacktestResult) -> str:
@@ -756,17 +787,8 @@ def _describe(name, window: int, result: BacktestResult) -> str:
     return f"model {name!r}, window {window} (t1={result.t1}, t2={result.t2})"
 
 
-def _require_stackable_blocks(windows: Mapping[str, Sequence[BacktestResult]]) -> None:
-    """Raise ``ValueError`` unless the test blocks of the backtests can be stacked.
-
-    Every model must have the ``(t1, t2)`` test blocks of the first model,
-    and those blocks must have one length and must not overlap, so that each
-    cell counts once. The training start ``t0`` is not part of a block.
-    """
-    if not windows:
-        msg = "results is empty: pass the backtest results of at least one model"
-        raise ValueError(msg)
-    blocks = {name: [(r.t1, r.t2) for r in rows] for name, rows in windows.items()}
+def _require_same_blocks(blocks: Mapping[str, Sequence[tuple[int, int]]]) -> None:
+    """Raise unless every model has the ``(t1, t2)`` test blocks of the first model."""
     first_name, first = next(iter(blocks.items()))
     for name, model_blocks in blocks.items():
         if not model_blocks:
@@ -786,8 +808,12 @@ def _require_stackable_blocks(windows: Mapping[str, Sequence[BacktestResult]]) -
                     "same test blocks"
                 )
                 raise ValueError(msg)
-    length = first[0][1] - first[0][0]
-    for window, (t1, t2) in enumerate(first):
+
+
+def _require_equal_block_lengths(blocks: Sequence[tuple[int, int]]) -> None:
+    """Raise unless every test block has the length of the first one."""
+    length = blocks[0][1] - blocks[0][0]
+    for window, (t1, t2) in enumerate(blocks):
         if t2 - t1 != length:
             msg = (
                 f"window {window}: the test block (t1, t2) = ({t1}, {t2}) has {t2 - t1} steps, "
@@ -795,13 +821,81 @@ def _require_stackable_blocks(windows: Mapping[str, Sequence[BacktestResult]]) -
                 "or drop the short window, for example results[name][:-1]"
             )
             raise ValueError(msg)
-    order = sorted(range(len(first)), key=first.__getitem__)
+
+
+def _require_disjoint_blocks(blocks: Sequence[tuple[int, int]]) -> None:
+    """Raise if two test blocks overlap, whatever the order of the windows."""
+    order = sorted(range(len(blocks)), key=blocks.__getitem__)
     for before, after in pairwise(order):
-        if first[after][0] < first[before][1]:
+        if blocks[after][0] < blocks[before][1]:
             msg = (
                 f"the test blocks of windows {before} and {after} overlap, (t1, t2) = "
-                f"{first[before]} and {first[after]}; run the backtest with stride >= "
+                f"{blocks[before]} and {blocks[after]}; run the backtest with stride >= "
                 "test_window, or keep every h-th window, for example results[name][::h]"
+            )
+            raise ValueError(msg)
+
+
+def _require_stackable_blocks(windows: Mapping[str, Sequence[BacktestResult]]) -> None:
+    """Raise ``ValueError`` unless the test blocks of the backtests can be stacked.
+
+    Every model must have the ``(t1, t2)`` test blocks of the first model,
+    and those blocks must have one length and must not overlap, so that each
+    cell counts once. The training start ``t0`` is not part of a block.
+    """
+    if not windows:
+        msg = "results is empty: pass the backtest results of at least one model"
+        raise ValueError(msg)
+    blocks = {name: [(r.t1, r.t2) for r in rows] for name, rows in windows.items()}
+    _require_same_blocks(blocks)
+    first = next(iter(blocks.values()))
+    _require_equal_block_lengths(first)
+    _require_disjoint_blocks(first)
+
+
+def _require_kept_predictions(windows: Mapping[str, Sequence[BacktestResult]]) -> None:
+    """Raise unless every result kept its prediction and its truth."""
+    for name, rows in windows.items():
+        for window, result in enumerate(rows):
+            if result.prediction is None or result.truth is None:
+                msg = (
+                    f"{_describe(name, window, result)} has no prediction: run the backtest "
+                    "with keep_predictions=True"
+                )
+                raise ValueError(msg)
+
+
+def _require_same_truth(windows: Mapping[str, Sequence[BacktestResult]]) -> None:
+    """Raise unless every model was scored on the truth of the first model."""
+    first_name, reference = next(iter(windows.items()))
+    for name, rows in windows.items():
+        for window, (result, first) in enumerate(zip(rows, reference, strict=True)):
+            if not result.truth.equals(first.truth):
+                msg = (
+                    f"{_describe(name, window, result)}: the truth is not the truth of model "
+                    f"{first_name!r}, so the two models were scored on different values (for "
+                    "example with different transform functions)"
+                )
+                raise ValueError(msg)
+
+
+def _require_unreserved_dims(truth: xr.DataArray) -> None:
+    """Raise if a dim of the truth has a name that the cells add."""
+    reserved = {Stacking.SAMPLE, Stacking.WINDOW, Stacking.MODEL, Stacking.STEP}
+    taken = reserved & set(truth.dims)
+    if taken:
+        msg = f"the truth has the dims {sorted(taken)}, which the cells add: rename them"
+        raise ValueError(msg)
+
+
+def _require_same_layout(truths: Sequence[xr.DataArray]) -> None:
+    """Raise unless the truth of every window has the dims and the shape of window 0."""
+    template = truths[0]
+    for window, truth in enumerate(truths):
+        if truth.dims != template.dims or truth.shape != template.shape:
+            msg = (
+                f"window {window}: the truth has the dims {truth.dims} and the shape "
+                f"{truth.shape}, but window 0 has {template.dims} and {template.shape}"
             )
             raise ValueError(msg)
 
@@ -833,6 +927,89 @@ def _log_predictive_density(forecast_logp: xr.DataArray) -> tuple[np.ndarray, np
             2.0 * log_density - eval_log_score(2.0 * forecast_logp, by=dims).values
         )
     return log_density, np.where(np.isneginf(log_density), 0.0, np.minimum(ess, num_draws))
+
+
+def _window_draws(name, window: int, result: BacktestResult) -> np.ndarray:
+    """The draws of one window on the cells of its truth, draws first; raise on other dims."""
+    truth = result.truth
+    if set(_value_dims(result.prediction)) != set(truth.dims):
+        msg = (
+            f"{_describe(name, window, result)}: the prediction has the value dims "
+            f"{_value_dims(result.prediction)}, but its truth has {truth.dims}"
+        )
+        raise ValueError(msg)
+    return _flatten_samples(_aligned(result.prediction, truth), "prediction")
+
+
+def _stack_draws(windows: Mapping[str, Sequence[BacktestResult]]) -> np.ndarray:
+    """The draws of every model and window in one array: draws, windows, cells, models.
+
+    The array is allocated once and filled one window at a time, so there is
+    no second copy of the draws. Raise if the draws of a window do not have
+    the sample count of the first window or the shape of the truth.
+    """
+    names = list(windows)
+    reference = windows[names[0]]
+    cells = reference[0].truth.shape
+    dtype = np.result_type(*(r.prediction.dtype for rows in windows.values() for r in rows))
+    draws = None
+    for model, (name, rows) in enumerate(windows.items()):
+        for window, result in enumerate(rows):
+            values = _window_draws(name, window, result)
+            if draws is None:
+                draws = np.empty((values.shape[0], len(reference), *cells, len(names)), dtype)
+            if values.shape != (draws.shape[0], *cells):
+                msg = (
+                    f"{_describe(name, window, result)}: the draws have the shape "
+                    f"{values.shape}, but the cells need {(draws.shape[0], *cells)}: "
+                    f"the sample count of window 0 of model {names[0]!r}, then the shape of "
+                    "the truth"
+                )
+                raise ValueError(msg)
+            draws[:, window, ..., model] = values
+    return draws
+
+
+def _stack_densities(
+    windows: Mapping[str, Sequence[BacktestResult]],
+) -> tuple[np.ndarray, np.ndarray]:
+    """The log density and its effective sample size: windows, cells, models."""
+    # One (log density, effective sample size) pair per model and window.
+    pairs = [
+        [_log_predictive_density(_aligned(r.forecast_logp, r.truth)) for r in rows]
+        for rows in windows.values()
+    ]
+    log_density, ess = (
+        np.stack([np.stack([pair[position] for pair in rows]) for rows in pairs], axis=-1)
+        for position in range(2)
+    )
+    return log_density, ess
+
+
+def _cell_dims(truth: xr.DataArray) -> tuple[str, ...]:
+    """The dims of the truth of a window, with ``step`` in the place of ``time_future``."""
+    return tuple(Stacking.STEP if dim == FUTURE_DIM else dim for dim in truth.dims)
+
+
+def _cell_coords(names: Sequence, reference: Sequence[BacktestResult]) -> dict:
+    """The coordinates of the cells, from the model names and the windows of the first model."""
+    template = reference[0].truth
+    coords = {
+        dim: template.indexes[dim]
+        for dim in template.dims
+        if dim != FUTURE_DIM and dim in template.indexes
+    }
+    if FUTURE_DIM in template.dims:
+        coords[Stacking.STEP] = np.arange(1, template.sizes[FUTURE_DIM] + 1)
+        if FUTURE_DIM in template.indexes:
+            dates = np.stack([r.truth.indexes[FUTURE_DIM].to_numpy() for r in reference])
+            coords[Stacking.TIME_FUTURE] = ((Stacking.WINDOW, Stacking.STEP), dates)
+    return coords | {
+        Stacking.WINDOW: np.arange(len(reference)),
+        Stacking.MODEL: names,
+        Stacking.T1: (Stacking.WINDOW, [result.t1 for result in reference]),
+        Stacking.T2: (Stacking.WINDOW, [result.t2 for result in reference]),
+    }
 
 
 def stacking_cells(results: Mapping[str, Sequence[BacktestResult]]) -> xr.Dataset:
@@ -924,92 +1101,20 @@ def stacking_cells(results: Mapping[str, Sequence[BacktestResult]]) -> xr.Datase
     """
     windows = {name: list(rows) for name, rows in results.items()}
     _require_stackable_blocks(windows)
-    names = list(windows)
-    reference = windows[names[0]]
-    for name, rows in windows.items():
-        for window, (result, first) in enumerate(zip(rows, reference, strict=True)):
-            if result.prediction is None or result.truth is None:
-                msg = (
-                    f"{_describe(name, window, result)} has no prediction: run the backtest "
-                    "with keep_predictions=True"
-                )
-                raise ValueError(msg)
-            if not result.truth.equals(first.truth):
-                msg = (
-                    f"{_describe(name, window, result)}: the truth is not the truth of model "
-                    f"{names[0]!r}, so the two models were scored on different values (for "
-                    "example with different transform functions)"
-                )
-                raise ValueError(msg)
+    _require_kept_predictions(windows)
+    _require_same_truth(windows)
+    reference = next(iter(windows.values()))
     truths = [result.truth for result in reference]
-    template = truths[0]
-    taken = {_SAMPLE, _WINDOW, _MODEL, STEP_DIM} & set(template.dims)
-    if taken:
-        msg = f"the truth has the dims {sorted(taken)}, which the cells add: rename them"
-        raise ValueError(msg)
-    for window, truth in enumerate(truths):
-        if truth.dims != template.dims or truth.shape != template.shape:
-            msg = (
-                f"window {window}: the truth has the dims {truth.dims} and the shape "
-                f"{truth.shape}, but window 0 has {template.dims} and {template.shape}"
-            )
-            raise ValueError(msg)
+    _require_unreserved_dims(truths[0])
+    _require_same_layout(truths)
 
-    draws = None
-    dtype = np.result_type(*(r.prediction.dtype for rows in windows.values() for r in rows))
-    for model, (name, rows) in enumerate(windows.items()):
-        for window, result in enumerate(rows):
-            if set(_value_dims(result.prediction)) != set(template.dims):
-                msg = (
-                    f"{_describe(name, window, result)}: the prediction has the value dims "
-                    f"{_value_dims(result.prediction)}, but its truth has {template.dims}"
-                )
-                raise ValueError(msg)
-            values = _flatten_samples(_aligned(result.prediction, result.truth), "prediction")
-            if draws is None:
-                # Allocated once and filled one window at a time: no second copy of the draws.
-                shape = (values.shape[0], len(truths), *template.shape, len(names))
-                draws = np.empty(shape, dtype)
-            if values.shape != (draws.shape[0], *template.shape):
-                msg = (
-                    f"{_describe(name, window, result)}: the draws have the shape "
-                    f"{values.shape}, but the cells need {(draws.shape[0], *template.shape)}: "
-                    f"the sample count of window 0 of model {names[0]!r}, then the shape of "
-                    "the truth"
-                )
-                raise ValueError(msg)
-            draws[:, window, ..., model] = values
-
-    cell_dims = tuple(STEP_DIM if dim == FUTURE_DIM else dim for dim in template.dims)
-    coords = {
-        dim: template.indexes[dim]
-        for dim in template.dims
-        if dim != FUTURE_DIM and dim in template.indexes
-    }
-    if FUTURE_DIM in template.dims:
-        coords[STEP_DIM] = np.arange(1, template.sizes[FUTURE_DIM] + 1)
-        if FUTURE_DIM in template.indexes:
-            dates = np.stack([truth.indexes[FUTURE_DIM].to_numpy() for truth in truths])
-            coords[FUTURE_DIM] = ((_WINDOW, STEP_DIM), dates)
-    coords |= {
-        _WINDOW: np.arange(len(truths)),
-        _MODEL: names,
-        "t1": (_WINDOW, [result.t1 for result in reference]),
-        "t2": (_WINDOW, [result.t2 for result in reference]),
-    }
+    dims = (Stacking.WINDOW, *_cell_dims(truths[0]))
     data_vars = {
-        "truth": ((_WINDOW, *cell_dims), np.stack([truth.values for truth in truths])),
-        "draws": ((_SAMPLE, _WINDOW, *cell_dims, _MODEL), draws),
+        Stacking.TRUTH: (dims, np.stack([truth.values for truth in truths])),
+        Stacking.DRAWS: ((Stacking.SAMPLE, *dims, Stacking.MODEL), _stack_draws(windows)),
     }
     if all(r.forecast_logp is not None for rows in windows.values() for r in rows):
-        # One (log density, effective sample size) pair per model and window.
-        pairs = [
-            [_log_predictive_density(_aligned(r.forecast_logp, r.truth)) for r in rows]
-            for rows in windows.values()
-        ]
-        for position, name in enumerate(("log_density", "log_density_ess")):
-            stacked = np.stack(
-                [np.stack([pair[position] for pair in rows]) for rows in pairs], axis=-1
-            )
-            data_vars[name] = ((_WINDOW, *cell_dims, _MODEL), stacked)
-    return xr.Dataset(data_vars, coords=coords)
+        log_density, ess = _stack_densities(windows)
+        data_vars[Stacking.LOG_DENSITY] = ((*dims, Stacking.MODEL), log_density)
+        data_vars[Stacking.LOG_DENSITY_ESS] = ((*dims, Stacking.MODEL), ess)
+    return xr.Dataset(data_vars, coords=_cell_coords(list(windows), reference))

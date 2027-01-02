@@ -157,6 +157,18 @@ class TestMixtureCrpsTerms:
         with pytest.raises(ValueError, match="at least 4 draws, got 3"):
             mixture_crps_terms(normal_draws(3, 2, [0.0, 1.0]), normal_truth(2))
 
+    def test_draws_without_model_labels_get_positions(self):
+        """On both model dims, so a later selection along ``model`` reaches ``model_other``."""
+        draws = normal_draws(20, 4, [0.0, 1.0]).drop_vars("model")
+        terms = mixture_crps_terms(draws, normal_truth(4))
+        assert list(terms.indexes["model"]) == [0, 1]
+        assert list(terms.indexes["model_other"]) == [0, 1]
+
+    def test_draws_on_other_dims_than_the_truth_raise(self):
+        draws = normal_draws(20, 4, [0.0, 1.0]).expand_dims(extra=2)
+        with pytest.raises(ValueError, match="of truth"):
+            mixture_crps_terms(draws, normal_truth(4))
+
 
 @pytest.fixture(scope="module")
 def three() -> xr.Dataset:
@@ -464,7 +476,7 @@ class TestLabeledInputs:
 
     def test_dim_order_of_the_input_does_not_matter(self, cells, terms):
         moved = cells.transpose("model", "series", "step", "window", "sample")
-        moved_terms = mixture_crps_terms(moved["draws"], moved["truth"])
+        moved_terms = mixture_crps_terms(moved["draws"], cells["truth"])
         xr.testing.assert_allclose(moved_terms.transpose(*terms["b"].dims), terms)
 
         weights = model_weights(
@@ -503,6 +515,15 @@ def without_steps(result: BacktestResult) -> BacktestResult:
 
 def shifted_truth(result: BacktestResult) -> BacktestResult:
     return replace(result, truth=result.truth + 1.0)
+
+
+def one_series(result: BacktestResult) -> BacktestResult:
+    """The result of a window that scored the first series only."""
+    return replace(
+        result,
+        prediction=result.prediction.isel(series=[0]),
+        truth=result.truth.isel(series=[0]),
+    )
 
 
 def named_model(result: BacktestResult) -> BacktestResult:
@@ -547,6 +568,18 @@ UNSTACKABLE = {
     "a data dim named model": (
         lambda: {"good": [named_model(r) for r in model_results(logp=False)]},
         "rename",
+    ),
+    "a window of another shape": (
+        lambda: {"good": [*model_results(origins=(10,)), one_series(window_result(13))]},
+        "window 1: the truth has the dims",
+    ),
+    "a prediction on other dims": (
+        lambda: {
+            "good": [
+                replace(r, prediction=r.prediction.expand_dims(extra=2)) for r in model_results()
+            ]
+        },
+        "model 'good', window 0 .*: the prediction has the value dims",
     ),
 }
 

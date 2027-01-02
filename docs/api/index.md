@@ -2,8 +2,8 @@
 
 The modules group the reference by responsibility. Names listed on the other
 pages are importable from the top-level `pymc_forecast` namespace, except
-dataset loaders (`pymc_forecast.datasets`) and the stacking functions
-(`pymc_forecast.stacking`).
+dataset loaders (`pymc_forecast.datasets`) and the stacking functions and
+names (`pymc_forecast.stacking`, `pymc_forecast.names`).
 
 - [`pymc_forecast.model`](model.md) — Model-building core: `Horizon`, `innovations`, `predict`, `build_model`, and the `ForecastingModel` facade.
 - [`pymc_forecast.fit`](fit.md) — Functional fitters: `FitResult`, `fit_vi`, `fit_mcmc`, `fit_pathfinder`, `draw_posterior`.
