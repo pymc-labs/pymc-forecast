@@ -28,6 +28,11 @@ Executed end-to-end and re-run in CI with reduced sampling settings.
 - [Trend inflation](trend_inflation.ipynb) — US trend inflation from CPI, core CPI, PCE
   and core PCE: a common random-walk trend, a common transitory shock and stochastic
   volatility, an eight-quarter forecast, and a backtest against a random-walk benchmark.
+- [Unobserved components and the business cycle](unobserved_components.ipynb) — the
+  `statsmodels` example on Harvey and Jaeger's trend and cycle model, reproduced with the
+  `pymc-extras` statespace components: the same likelihood, NUTS posteriors next to the
+  maximum likelihood estimates, the trend and the cycle of US output, and a 12-quarter
+  forecast.
 - [Intermittent demand](intermittent_demand.ipynb) — Bernoulli occurrence and positive
   Gamma quantities, stockout zeros, a naive baseline and full-availability scenarios.
 - [Censored demand](censored_demand.ipynb) — an AR(2) with a right-censored normal
@@ -48,6 +53,7 @@ forecasting_univariate
 arma
 var
 trend_inflation
+unobserved_components
 intermittent_demand
 censored_demand
 inference_methods_comparison
