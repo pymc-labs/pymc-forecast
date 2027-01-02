@@ -6,8 +6,9 @@ and write them on their results, and user code types them, as in
 ``cells["draws"]`` or ``terms.mean(["window", "step"])``. A rename is a
 breaking change.
 
-:data:`RECOGNIZED_SAMPLE_DIMS`, :func:`value_dims` and
-:func:`flatten_samples` say which dims of a labeled array are sample dims.
+:data:`RECOGNIZED_SAMPLE_DIMS` lists the sample dims of a labeled array,
+:func:`value_dims` returns its other dims, and :func:`flatten_samples`
+returns the draws as NumPy with the sample dims stacked into the first axis.
 The metrics, the backtest and the stacking functions read draws through
 them.
 
@@ -94,9 +95,9 @@ class Stacking:
 
 
 RECOGNIZED_SAMPLE_DIMS: Final = (*SAMPLE_DIMS, Stacking.SAMPLE)
-"""Dim names recognized as sample dims of a labeled array: ``chain``, ``draw`` and ``sample``.
+"""Dim names recognized as sample dims of a labeled array.
 
-:data:`~pymc_forecast.data.SAMPLE_DIMS` is the pair ``chain`` and ``draw``
+``chain`` and ``draw`` are :data:`~pymc_forecast.data.SAMPLE_DIMS`, the pair
 that every prediction output has. ``sample`` is one flat dim of draws, such
 as the one that :func:`~pymc_forecast.stacking.stacking_cells` writes.
 """
@@ -119,16 +120,16 @@ def value_dims(array: xr.DataArray) -> tuple[str, ...]:
     return tuple(dim for dim in array.dims if dim not in RECOGNIZED_SAMPLE_DIMS)
 
 
-def flatten_samples(array, called: str) -> np.ndarray:
+def flatten_samples(array, called: str = "array") -> np.ndarray:
     """Return ``array`` as NumPy with one sample axis first.
 
     Parameters
     ----------
-    array : xarray.DataArray or array-like
+    array : xarray.DataArray or array_like
         Draws. A labeled ``array`` has its sample dims stacked into the first
         axis, ahead of its value dims in their order. Other input is taken
         as it is.
-    called : str
+    called : str, default "array"
         How the error message names ``array``, such as ``"prediction"``.
 
     Returns

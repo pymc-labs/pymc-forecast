@@ -16,6 +16,3 @@ Stacking by CRPS needs only forecast draws, so it works for every model,
    :members:
    :show-inheritance:
 ```
-
-The dims, coordinates and variables that the stacking functions add have fixed
-names, the attributes of [`pymc_forecast.names.Stacking`](names.md).

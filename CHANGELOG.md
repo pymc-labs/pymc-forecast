@@ -25,10 +25,12 @@ breaking change, made only in a minor release and called out here.
   the reuse of MCMC fits between windows (`make_psis_fit`) is not ported.
 - New module `pymc_forecast.names`. The class `Stacking` holds the names of
   the dims, coordinates and variables that the stacking functions add.
-  `RECOGNIZED_SAMPLE_DIMS` (`chain`, `draw`, `sample`), `value_dims` and
-  `flatten_samples` say which dims of a labeled array are sample dims; they
-  were private helpers of `pymc_forecast.metrics`, and the metrics, the
-  backtest and the stacking functions now import them from this module.
+  `RECOGNIZED_SAMPLE_DIMS` lists the sample dims of a labeled array (`chain`,
+  `draw`, `sample`), `value_dims` returns its other dims, and
+  `flatten_samples` returns the draws as NumPy with the sample dims stacked
+  into the first axis. These three were private helpers of
+  `pymc_forecast.metrics`; the metrics, the backtest and the stacking
+  functions now import them from this module.
 - New example notebook, *Model stacking*: four models of weekly BART
   ridership, a backtest of each, stacking weights by CRPS and by log score
   learned at each forecast origin from the earlier windows, and a stacked
