@@ -13,7 +13,7 @@ names (`pymc_forecast.stacking`, `pymc_forecast.names`).
 - [`pymc_forecast.metrics`](metrics.md) — Dim-aware forecast metrics: CRPS, pinball, interval score, coverage, MASE, `evaluate_forecast`.
 - [`pymc_forecast.stacking`](stacking.md) — Model stacking: `stacking_cells`, weights by CRPS (`crps_stacking_weights`) and by log score (`stacking_weights`), `stack_forecasts`.
 - [`pymc_forecast.features`](features.md) — Feature builders: Fourier design matrices and periodic tiling.
-- [`pymc_forecast.datasets`](datasets.md) — Example datasets: BART ridership, Victoria electricity demand, US macro growth, US inflation, the US business cycle, and the M5 evaluation panel.
+- [`pymc_forecast.datasets`](datasets.md) — Example datasets: BART ridership, Victoria electricity demand, US macro growth, US inflation, and the M5 evaluation panel.
 - [`pymc_forecast.data`](data.md) — Labeled-array helpers: normalization to `DataArray`, time-index extension, alignment checks.
 - [`pymc_forecast.names`](names.md) — Names and sample dims: the `Stacking` names, `RECOGNIZED_SAMPLE_DIMS`, `value_dims`, `flatten_samples`.
 - [`pymc_forecast.priors`](priors.md) — pymc-extras `Prior` interop: declarative, user-injectable priors for the model primitives.

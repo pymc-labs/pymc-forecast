@@ -10,17 +10,14 @@ breaking change, made only in a minor release and called out here.
 
 - New example notebook, *Unobserved components and the business cycle*: the
   `statsmodels` example on the trend and cycle model of Harvey and Jaeger
-  (1993), written with the `pymc-extras` statespace components and
-  `StatespaceForecaster`. The notebook checks that the log-likelihood and the
-  smoothed components equal those of `statsmodels`, samples the five models of
-  the example with NUTS, and forecasts US output 12 quarters ahead. Ported
-  from the
+  (1993), written as a model function with the `pymc-extras` statespace
+  components and fit with `fit_mcmc`. The notebook samples the five models of
+  the example with NUTS, checks that the log-likelihood and the smoothed
+  components equal those of `statsmodels`, and forecasts US output 12 quarters
+  ahead. Ported from the
   [upstream example](https://juanitorduz.github.io/numpyro_forecast/docs/examples/dynestyx_unobserved_components.html).
   statsmodels joins the `notebooks` dependency group, which now asks for
   `pymc-extras` 0.20 or later on Python 3.12 and later.
-- Add `datasets.load_us_business_cycle`: quarterly US real gross national
-  product, its price deflator and the monetary base, with the NBER recessions,
-  from 1948Q1 to 2011Q1 (FRED), bundled as a CSV.
 - Docs: the examples page is a gallery. Each example has a card with a figure
   from its notebook, and the cards are grouped into five sections, which also
   group the left sidebar.

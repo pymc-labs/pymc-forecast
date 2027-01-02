@@ -3,12 +3,11 @@
 :func:`load_bart_od` downloads and caches the complete hourly BART
 origin-destination panel. :func:`load_bart_weekly` and
 :func:`load_bart_weekly_by_origin` derive compact weekly examples from that
-source, :func:`load_victoria_electricity`, :func:`load_us_macro`,
-:func:`load_us_inflation` and :func:`load_us_business_cycle` read small CSVs
-bundled with the package, and :func:`load_m5` downloads the M5 competition
-files once and returns labeled sales and price panels. Every loader returns
-labeled arrays; :func:`load_m5` adds the identifier, calendar, and weight
-tables.
+source, :func:`load_victoria_electricity`, :func:`load_us_macro` and
+:func:`load_us_inflation` read small CSVs bundled with the package, and
+:func:`load_m5` downloads the M5 competition files once and returns labeled
+sales and price panels. Every loader returns labeled arrays; :func:`load_m5`
+adds the identifier, calendar, and weight tables.
 """
 
 import importlib.resources
@@ -30,7 +29,6 @@ __all__ = [
     "load_bart_weekly",
     "load_bart_weekly_by_origin",
     "load_m5",
-    "load_us_business_cycle",
     "load_us_inflation",
     "load_us_macro",
     "load_victoria_electricity",
@@ -269,51 +267,6 @@ def load_us_inflation() -> xr.DataArray:
         # The index is named after its CSV column, which xarray reads as a dim name.
         coords={TIME_DIM: rates.index.rename(None), "measure": list(rates.columns)},
         name="inflation",
-    )
-
-
-def load_us_business_cycle() -> tuple[xr.DataArray, xr.DataArray]:
-    """Load quarterly US output, prices and money, with the NBER recessions.
-
-    The data of the ``statsmodels`` example *Detrending, Stylized Facts and
-    the Business Cycle*, retrieved from FRED, Federal Reserve Bank of
-    St. Louis, on 2027-01-02. ``GNPC96`` (real gross national product) and
-    ``GNPDEF`` (its implicit price deflator) come from the U.S. Bureau of
-    Economic Analysis and are in the public domain. ``AMBSL`` (the monetary
-    base, a monthly series) and ``USRECQ`` (the recessions dated by the NBER)
-    come from the Federal Reserve Bank of St. Louis, and their use requires
-    this citation. The three levels are seasonally adjusted. They are revised
-    data as published at that date, not real-time vintages.
-
-    The sample of the example ends in January 2008. Money is the mean of the
-    months of every quarter up to that month, so its value for 2008Q1 is
-    January 2008 alone, as in the example, and it is missing afterwards. The
-    other series run to 2011Q1, for a forecast beyond the sample.
-
-    Returns
-    -------
-    levels : xarray.DataArray
-        Levels with dims ``("time", "series")``; ``time`` is a quarter-start
-        ``DatetimeIndex`` from 1948-01-01 to 2011-01-01 and ``series`` is
-        ``["output", "prices", "money"]``.
-    recession : xarray.DataArray
-        Whether the quarter is in a recession, aligned with ``levels``, dims
-        ``("time",)``.
-    """
-    source = importlib.resources.files("pymc_forecast").joinpath("data", "us_business_cycle.csv")
-    with source.open("r", encoding="utf-8") as handle:
-        table = pd.read_csv(handle, index_col="quarter", parse_dates=True)
-    # The index is named after its CSV column, which xarray reads as a dim name.
-    index = table.index.rename(None)
-    recession = table.pop("recession")
-    levels = xr.DataArray(
-        table.to_numpy(),
-        dims=(TIME_DIM, "series"),
-        coords={TIME_DIM: index, "series": list(table.columns)},
-        name="levels",
-    )
-    return levels, xr.DataArray(
-        recession.to_numpy(dtype=bool), dims=(TIME_DIM,), coords={TIME_DIM: index}, name="recession"
     )
 
 

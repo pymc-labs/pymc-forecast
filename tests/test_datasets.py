@@ -7,7 +7,6 @@ from pymc_forecast.datasets import (
     load_bart_weekly,
     load_bart_weekly_by_origin,
     load_m5,
-    load_us_business_cycle,
     load_us_inflation,
     load_us_macro,
     load_victoria_electricity,
@@ -89,28 +88,6 @@ def test_us_inflation():
     assert np.isfinite(rates).all()
     # The first two core PCE levels in the CSV are 15.515 and 15.598.
     np.testing.assert_allclose(rates.sel(measure="core_pce")[0], 400 * np.log(15.598 / 15.515))
-
-
-def test_us_business_cycle():
-    levels, recession = load_us_business_cycle()
-    assert levels.dims == ("time", "series") and recession.dims == ("time",)
-    np.testing.assert_array_equal(levels["series"], ["output", "prices", "money"])
-    quarters = pd.date_range("1948-01-01", "2011-01-01", freq="QS")
-    np.testing.assert_array_equal(levels["time"], quarters)
-    np.testing.assert_array_equal(recession["time"], quarters)
-    # The sample of the statsmodels example is complete, and only money stops at its end.
-    sample_end = "2008-01-01"
-    assert np.isfinite(levels.sel(time=slice(None, sample_end))).all()
-    missing = levels.sel(time=slice("2008-04-01", None)).isnull().all("time")
-    np.testing.assert_array_equal(missing, [False, False, True])
-    # Money in 2008Q1 is January alone; the mean of the quarter is 856.378.
-    assert float(levels.sel(time=sample_end, series="money")) == 851.369
-    # The NBER dates the recession of 2008 and 2009 from 2007Q4 (peak) to 2009Q2 (trough).
-    assert recession.dtype == bool
-    np.testing.assert_array_equal(
-        recession["time"][recession].sel(time=slice("2007-01-01", None)),
-        pd.date_range("2008-01-01", "2009-04-01", freq="QS"),
-    )
 
 
 _CALENDAR_HEADER = (
