@@ -2,7 +2,8 @@
 
 The modules group the reference by responsibility. Names listed on the other
 pages are importable from the top-level `pymc_forecast` namespace, except
-dataset loaders (`pymc_forecast.datasets`).
+dataset loaders (`pymc_forecast.datasets`) and the stacking functions
+(`pymc_forecast.stacking`).
 
 - [`pymc_forecast.model`](model.md) — Model-building core: `Horizon`, `innovations`, `predict`, `build_model`, and the `ForecastingModel` facade.
 - [`pymc_forecast.fit`](fit.md) — Functional fitters: `FitResult`, `fit_vi`, `fit_mcmc`, `fit_pathfinder`, `draw_posterior`.
@@ -10,6 +11,7 @@ dataset loaders (`pymc_forecast.datasets`).
 - [`pymc_forecast.prediction`](prediction.md) — Posterior-predictive plumbing: `forecast` (with `truth`, the log density `forecast_logp`), `predict_in_sample`, `thin_draws`.
 - [`pymc_forecast.evaluate`](evaluate.md) — Rolling/expanding-window backtesting: `backtest`, `BacktestResult`, `results_to_dataframe`.
 - [`pymc_forecast.metrics`](metrics.md) — Dim-aware forecast metrics: CRPS, pinball, interval score, coverage, MASE, `evaluate_forecast`.
+- [`pymc_forecast.stacking`](stacking.md) — Model stacking: `stacking_cells`, weights by CRPS (`crps_stacking_weights`) and by log score (`stacking_weights`), `stack_forecasts`.
 - [`pymc_forecast.features`](features.md) — Feature builders: Fourier design matrices and periodic tiling.
 - [`pymc_forecast.datasets`](datasets.md) — Example datasets: BART ridership, Victoria electricity demand, US macro growth, US inflation, and the M5 evaluation panel.
 - [`pymc_forecast.data`](data.md) — Labeled-array helpers: normalization to `DataArray`, time-index extension, alignment checks.
@@ -30,6 +32,7 @@ forecaster
 prediction
 evaluate
 metrics
+stacking
 features
 datasets
 data

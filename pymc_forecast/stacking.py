@@ -167,7 +167,10 @@ def mixture_crps_terms(draws, truth) -> xr.Dataset:
     .. math::
 
         \mathrm{CRPS}(F_w, y) = \sum_k w_k a_k - \tfrac{1}{2} \sum_{k,l} w_k w_l b_{kl},
-        \qquad a_k = \mathbb{E}|X_k - y|, \quad b_{kl} = \mathbb{E}|X_k - X_l|,
+
+    .. math::
+
+        a_k = \mathbb{E}|X_k - y|, \qquad b_{kl} = \mathbb{E}|X_k - X_l|,
 
     with :math:`X_k` and :math:`X_l` independent, also for :math:`k = l`. The
     diagonal :math:`b_{kk}` is the spread of model :math:`k` and is not zero.
