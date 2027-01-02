@@ -125,6 +125,47 @@ objects directly to `innovations`/`predict`, or declare named
 callers override any subset with `Model(priors={...})` — nested hyper-priors
 are shared across the train/forecast split so replay semantics hold.
 
+### Model stacking
+
+When several models are reasonable, `pymc_forecast.stacking` combines their forecasts
+into one mixture instead of choosing one. The weights come from backtests: one
+backtest per model, with the forecast draws kept.
+
+```python
+from pymc_forecast.stacking import (
+    crps_stacking_weights,
+    mixture_crps_terms,
+    stack_forecasts,
+    stacking_cells,
+)
+
+
+def constant_level(covariates, data=None):  # a second candidate model
+    h = Horizon.from_data(covariates, data)
+    level = pm.Normal("level", 10.0, 10.0)
+    sigma = pm.HalfNormal("sigma", 5.0)
+    predict(h, pm.Normal.dist(0.0, sigma), level * pt.ones(h.duration))
+
+
+candidates = {"local level": local_level, "constant level": constant_level}
+windows = dict(min_train_window=48, test_window=4, min_test_window=4, stride=4)
+results = {
+    name: backtest(y, None, model_fn, keep_predictions=True, random_seed=0, **windows)
+    for name, model_fn in candidates.items()
+}
+cells = stacking_cells(results)  # dims: sample, window, step, model
+terms = mixture_crps_terms(cells["draws"], cells["truth"])
+mean = terms.mean(["window", "step"])
+weights = crps_stacking_weights(mean["a"], mean["b"])["weights"]  # one weight per model
+stacked = stack_forecasts(cells["draws"], weights, random_seed=0)  # draws of the mixture
+```
+
+Stacking by CRPS needs only forecast draws, so it works for every model. Models
+backtested with `log_score=True` can also be stacked by log score
+(`stacking_weights`). Learn the weights on some windows and score them on others
+(`mixture_crps`): the [model stacking example](docs/examples/model_stacking.ipynb)
+does this at each forecast origin for four models of weekly BART ridership.
+
 ## Design principles
 
 - **One model trains and forecasts.** In-sample time latents are fitted; the

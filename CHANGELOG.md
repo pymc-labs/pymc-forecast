@@ -21,6 +21,34 @@ breaking change, made only in a minor release and called out here.
 - Add `datasets.load_us_business_cycle`: quarterly US real gross national
   product, its price deflator and the monetary base, with the NBER recessions,
   from 1948Q1 to 2011Q1 (FRED), bundled as a CSV.
+- New module `pymc_forecast.stacking`: model stacking, which combines the
+  forecasts of several models into one mixture with weights learned from
+  backtests. `stacking_cells` stacks the results of one backtest per model
+  (run with `keep_predictions=True`) into one `Dataset` with the truth, the
+  forecast draws and, when every model ran with `log_score=True`, the log
+  density of each truth value and its effective sample size. From the draws,
+  `mixture_crps_terms`, `crps_stacking_weights` and `mixture_crps` learn and
+  score weights by CRPS, which works for every model. From the log
+  densities, `stacking_weights` and `log_score` do the same by log score.
+  `stack_forecasts` draws sample paths from the mixture. These six functions
+  take and return labeled arrays, and all seven are imported from
+  `pymc_forecast.stacking`.
+  Ported from
+  [numpyro_forecast #390](https://github.com/juanitorduz/numpyro_forecast/pull/390);
+  the reuse of MCMC fits between windows (`make_psis_fit`) is not ported.
+- New module `pymc_forecast.names`. The class `Stacking` holds the names of
+  the dims, coordinates and variables that the stacking functions add.
+  `RECOGNIZED_SAMPLE_DIMS` lists the sample dims of a labeled array (`chain`,
+  `draw`, `sample`), `value_dims` returns its other dims, and
+  `flatten_samples` returns the draws as NumPy with the sample dims stacked
+  into the first axis. These three were private helpers of
+  `pymc_forecast.metrics`; the metrics, the backtest and the stacking
+  functions now import them from this module.
+- New example notebook, *Model stacking*: four models of weekly BART
+  ridership, a backtest of each, stacking weights by CRPS and by log score
+  learned at each forecast origin from the earlier windows, and a stacked
+  forecast of the next quarter. Ported from the
+  [upstream model stacking example](https://juanitorduz.github.io/numpyro_forecast/docs/examples/model_stacking.html).
 - New example notebook, *Trend inflation from four US price measures with
   stochastic volatility*: a common random-walk trend, a common transitory
   shock and one gap per measure, each with its own stochastic volatility,
