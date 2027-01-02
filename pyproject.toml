@@ -78,7 +78,8 @@ build-backend = "hatchling.build"
 
 [tool.hatch.build.targets.wheel]
 packages = ["pymc_forecast"]
-# `pymc_forecast.datasets` downloads these files; the sdist keeps them for its tests.
+# `pymc_forecast.datasets` downloads these files, so the wheel does not grow with the examples.
+# The sdist keeps them for its tests.
 exclude = ["/pymc_forecast/data"]
 
 [tool.hatch.build.targets.sdist]

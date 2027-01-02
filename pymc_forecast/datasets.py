@@ -28,6 +28,7 @@ import xarray as xr
 from pymc_forecast import __version__
 from pymc_forecast.data import TIME_DIM
 from pymc_forecast.exceptions import OptionalDependencyError
+from pymc_forecast.paths import DATA_DIR, DATA_URL
 
 try:
     import pooch
@@ -59,11 +60,7 @@ _BART_DATA = pooch.create(
         "bart_3.npz": "sha256:f0bf98d8876b3a2ebf7c57716edf2d06556bb45cb7dea0329a01df3ed515d52a",
     },
 )
-_CSV_DIR = Path(__file__).parent / "data"
-_CSV_URL = (
-    "https://raw.githubusercontent.com/pymc-labs/pymc-forecast/{ref}/pymc_forecast/data/{name}"
-)
-# One entry per file in `_CSV_DIR`; the wheel leaves the folder out (see `pyproject.toml`).
+# One entry per file in `DATA_DIR`; the wheel leaves the folder out (see `pyproject.toml`).
 _CSV_SHA256 = {
     "us_inflation.csv": "sha256:685054217213bbdcaeadb550eb39587bf2a39610ba870cdd08247c02e93aca8f",
     "us_macro.csv": "sha256:3ae40c090e64a2d81aac133b426464760278815121635b0895cac7616abb7e43",
@@ -76,18 +73,21 @@ _CSV_SHA256 = {
 def _csv_path(name: str) -> Path:
     """Path of a dataset CSV: the copy of a checkout, else a verified download in the cache."""
     digest = _CSV_SHA256[name]
-    local = _CSV_DIR / name
+    local = DATA_DIR / name
     if local.is_file():
         return local
 
     def fetch(ref: str) -> Path:
-        url = _CSV_URL.format(ref=ref, name=name)
-        return Path(pooch.retrieve(url, digest, fname=name, path=pooch.os_cache("pymc_forecast")))
+        url = f"{DATA_URL.format(ref=ref)}/{name}"
+        # Two installed versions can pin different files: the digest keeps them apart in the cache.
+        fname = f"{digest.removeprefix('sha256:')[:8]}-{name}"
+        return Path(pooch.retrieve(url, digest, fname=fname, path=pooch.os_cache("pymc_forecast")))
 
     try:
         return fetch(f"v{__version__}")
     except (HTTPError, ValueError):
-        # The release tag has no file, or another version of it: an install of a later commit.
+        # The release tag has no file or another version of it (an install of a later commit), or
+        # GitHub answered with an error. The digest check makes main safe to try in every case.
         # shortcut: tries only the tag and main, so an install of a branch or a fork cannot
         # load a CSV that neither has; add a ref argument when that is needed.
         return fetch("main")

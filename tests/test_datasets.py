@@ -101,7 +101,7 @@ class TestCsvDownload:
     """The CSV loaders on a wheel install, which has no copy of the files."""
 
     TAG = f"v{__version__}"
-    CHECKOUT = datasets._CSV_DIR
+    CHECKOUT = datasets.DATA_DIR
     # Bytes appended to the files of a git ref.
     PINNED, CHANGED = b"", b"\n"
 
@@ -115,12 +115,12 @@ class TestCsvDownload:
         Thread(target=server.serve_forever, args=(0.01,), daemon=True).start()
         github = "https://raw.githubusercontent.com/pymc-labs/pymc-forecast"
         local = f"http://127.0.0.1:{server.server_port}"
-        monkeypatch.setattr(datasets, "_CSV_URL", datasets._CSV_URL.replace(github, local))
+        monkeypatch.setattr(datasets, "DATA_URL", datasets.DATA_URL.replace(github, local))
         monkeypatch.setattr(datasets.pooch, "os_cache", lambda _: tmp_path / "cache")
         monkeypatch.setenv("no_proxy", "127.0.0.1")
 
         def publish(refs):
-            monkeypatch.setattr(datasets, "_CSV_DIR", tmp_path / "not-in-the-wheel")
+            monkeypatch.setattr(datasets, "DATA_DIR", tmp_path / "not-in-the-wheel")
             for ref, suffix in refs.items():
                 folder = root / ref / "pymc_forecast" / "data"
                 folder.mkdir(parents=True)
@@ -154,10 +154,22 @@ class TestCsvDownload:
         for load, values in zip(loaders, expected, strict=True):
             np.testing.assert_array_equal(load(), values)
         # A loader that reads the checkout's file, which a wheel lacks, leaves none in the cache.
-        assert {path.name for path in (tmp_path / "cache").iterdir()} == set(datasets._CSV_SHA256)
+        cached = {path.name.split("-", 1)[1] for path in (tmp_path / "cache").iterdir()}
+        assert cached == set(datasets._CSV_SHA256)
         shutil.rmtree(github)
         for load in loaders:
             load()
+
+    def test_two_versions_share_the_cache(self, publish, monkeypatch):
+        github = publish({self.TAG: self.PINNED, "main": self.CHANGED})
+        load_us_macro()
+        changed = (self.CHECKOUT / "us_macro.csv").read_bytes() + self.CHANGED
+        digest = f"sha256:{hashlib.sha256(changed).hexdigest()}"
+        with monkeypatch.context() as other_version:
+            other_version.setitem(datasets._CSV_SHA256, "us_macro.csv", digest)
+            load_us_macro()
+        shutil.rmtree(github)
+        load_us_macro()
 
     def test_rejects_a_file_with_another_digest(self, publish):
         publish({self.TAG: self.CHANGED, "main": self.CHANGED})
