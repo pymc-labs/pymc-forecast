@@ -17,6 +17,9 @@ breaking change, made only in a minor release and called out here.
   user cache, so the first call needs a network connection. The values do not
   change, and a checkout still reads its own copy. Ported from
   [numpyro_forecast #378](https://github.com/juanitorduz/numpyro_forecast/pull/378).
+- Docs: the examples page is a gallery. Each example has a card with a figure
+  from its notebook, and the cards are grouped into five sections, which also
+  group the left sidebar.
 - New module `pymc_forecast.stacking`: model stacking, which combines the
   forecasts of several models into one mixture with weights learned from
   backtests. `stacking_cells` stacks the results of one backtest per model
