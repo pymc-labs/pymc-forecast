@@ -8,6 +8,15 @@ breaking change, made only in a minor release and called out here.
 
 ## Unreleased
 
+- **Breaking:** `pymc_forecast.datasets` needs the new `datasets` extra,
+  `pip install 'pymc-forecast[datasets]'`. The extra installs `pooch`, which
+  is no longer a core dependency; without it the import raises
+  `OptionalDependencyError`. The wheel no longer contains dataset files:
+  `load_victoria_electricity`, `load_us_macro` and `load_us_inflation`
+  download their CSV on first use, verify it by SHA-256 and keep it in the
+  user cache, so the first call needs a network connection. The values do not
+  change, and a checkout still reads its own copy. Ported from
+  [numpyro_forecast #378](https://github.com/juanitorduz/numpyro_forecast/pull/378).
 - New module `pymc_forecast.stacking`: model stacking, which combines the
   forecasts of several models into one mixture with weights learned from
   backtests. `stacking_cells` stacks the results of one backtest per model
@@ -47,7 +56,7 @@ breaking change, made only in a minor release and called out here.
   PreliZ, seaborn and graphviz join the `notebooks` dependency group.
 - Add `datasets.load_us_inflation`: annualized quarterly log inflation of the
   US CPI, core CPI, PCE and core PCE price indexes from 1959Q2 to 2026Q3
-  (FRED, public domain), bundled as a CSV.
+  (FRED, public domain).
 - `predict` no longer rejects zero-inflated and hurdle likelihoods on PyMC
   5.28 with "depends on random variables that are not model variables".
   PyMC 5.28 keeps a mixture component in their log density only to read its

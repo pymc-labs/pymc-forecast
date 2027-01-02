@@ -54,6 +54,9 @@ jobs:
         with:
           python-version: "3.11"
       - run: uv build --wheel
+      - name: Check that the wheel contains no dataset
+        run: |
+          ! unzip -l dist/*.whl | grep pymc_forecast/data/
       - name: Install wheel without optional extras
         env:
           DEPENDENCY_CONSTRAINTS: ${{ matrix.constraints }}

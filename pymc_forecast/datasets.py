@@ -4,13 +4,18 @@
 origin-destination panel. :func:`load_bart_weekly` and
 :func:`load_bart_weekly_by_origin` derive compact weekly examples from that
 source, :func:`load_victoria_electricity`, :func:`load_us_macro` and
-:func:`load_us_inflation` read small CSVs bundled with the package, and
+:func:`load_us_inflation` read small CSVs of the GitHub repository, and
 :func:`load_m5` downloads the M5 competition files once and returns labeled
 sales and price panels. Every loader returns labeled arrays; :func:`load_m5`
 adds the identifier, calendar, and weight tables.
+
+The module needs the ``datasets`` extra
+(``pip install 'pymc-forecast[datasets]'``). The installed package contains no
+data: the first call of a loader downloads its files, verifies them by SHA-256
+and keeps them in the operating system's user cache. Only a checkout of the
+repository reads the small CSVs from its own ``pymc_forecast/data`` folder.
 """
 
-import importlib.resources
 import re
 import zipfile
 from pathlib import Path
@@ -18,10 +23,17 @@ from typing import NamedTuple
 
 import numpy as np
 import pandas as pd
-import pooch
 import xarray as xr
 
+from pymc_forecast import __version__
 from pymc_forecast.data import TIME_DIM
+from pymc_forecast.exceptions import OptionalDependencyError
+
+try:
+    import pooch
+    from requests import HTTPError  # a dependency of pooch, which downloads with it
+except ImportError as err:
+    raise OptionalDependencyError("pooch", "datasets", "pymc_forecast.datasets") from err
 
 __all__ = [
     "M5Data",
@@ -47,6 +59,38 @@ _BART_DATA = pooch.create(
         "bart_3.npz": "sha256:f0bf98d8876b3a2ebf7c57716edf2d06556bb45cb7dea0329a01df3ed515d52a",
     },
 )
+_CSV_DIR = Path(__file__).parent / "data"
+_CSV_URL = (
+    "https://raw.githubusercontent.com/pymc-labs/pymc-forecast/{ref}/pymc_forecast/data/{name}"
+)
+# One entry per file in `_CSV_DIR`; the wheel leaves the folder out (see `pyproject.toml`).
+_CSV_SHA256 = {
+    "us_inflation.csv": "sha256:685054217213bbdcaeadb550eb39587bf2a39610ba870cdd08247c02e93aca8f",
+    "us_macro.csv": "sha256:3ae40c090e64a2d81aac133b426464760278815121635b0895cac7616abb7e43",
+    "victoria_electricity.csv": (
+        "sha256:da8e9f3b772f4bfc797efed1038f23969a198962ed2c481a556093ab13aa3123"
+    ),
+}
+
+
+def _csv_path(name: str) -> Path:
+    """Path of a dataset CSV: the copy of a checkout, else a verified download in the cache."""
+    digest = _CSV_SHA256[name]
+    local = _CSV_DIR / name
+    if local.is_file():
+        return local
+
+    def fetch(ref: str) -> Path:
+        url = _CSV_URL.format(ref=ref, name=name)
+        return Path(pooch.retrieve(url, digest, fname=name, path=pooch.os_cache("pymc_forecast")))
+
+    try:
+        return fetch(f"v{__version__}")
+    except (HTTPError, ValueError):
+        # The release tag has no file, or another version of it: an install of a later commit.
+        # shortcut: tries only the tag and main, so an install of a branch or a fork cannot
+        # load a CSV that neither has; add a ref argument when that is needed.
+        return fetch("main")
 
 
 def _bart_file_paths() -> list[Path]:
@@ -183,7 +227,7 @@ def load_victoria_electricity() -> tuple[xr.DataArray, xr.DataArray]:
     Victoria electricity demand data used in the TensorFlow Probability
     structural-time-series case study and in Hyndman & Athanasopoulos'
     *Forecasting: Principles and Practice* (original half-hourly data
-    downsampled to hourly). Bundled as a small CSV.
+    downsampled to hourly).
 
     Returns
     -------
@@ -193,8 +237,7 @@ def load_victoria_electricity() -> tuple[xr.DataArray, xr.DataArray]:
     temperature : xarray.DataArray
         Hourly temperature (°C), aligned with ``demand``.
     """
-    source = importlib.resources.files("pymc_forecast").joinpath("data", "victoria_electricity.csv")
-    with source.open("r", encoding="utf-8") as handle:
+    with _csv_path("victoria_electricity.csv").open(encoding="utf-8") as handle:
         table = np.loadtxt(handle, delimiter=",", skiprows=1, dtype=np.float64)
     index = pd.date_range(_VICTORIA_START, periods=table.shape[0], freq="h")
     demand = xr.DataArray(table[:, 0], dims=(TIME_DIM,), coords={TIME_DIM: index}, name="demand")
@@ -210,7 +253,6 @@ def load_us_macro() -> xr.DataArray:
     The ``statsmodels`` ``macrodata`` panel (public domain; FRED, accessed
     December 2009), restricted to the three real-activity series: 1959Q1 to
     2009Q3, seasonally adjusted annual rates in billions of chained 2005 US$.
-    Bundled as a small CSV.
 
     Returns
     -------
@@ -219,8 +261,7 @@ def load_us_macro() -> xr.DataArray:
         ``DatetimeIndex`` and ``series`` is ``["realgdp", "realcons",
         "realinv"]``.
     """
-    source = importlib.resources.files("pymc_forecast").joinpath("data", "us_macro.csv")
-    with source.open("r", encoding="utf-8") as handle:
+    with _csv_path("us_macro.csv").open(encoding="utf-8") as handle:
         names = handle.readline().strip().split(",")
         table = np.loadtxt(handle, delimiter=",", dtype=np.float64)
     index = pd.date_range(_US_MACRO_START, periods=table.shape[0], freq="QS")
@@ -235,7 +276,7 @@ def load_us_macro() -> xr.DataArray:
 def load_us_inflation() -> xr.DataArray:
     r"""Load quarterly US inflation for CPI, core CPI, PCE and core PCE.
 
-    The bundled CSV holds quarterly averages of four monthly, seasonally
+    The CSV holds quarterly averages of four monthly, seasonally
     adjusted price indexes from FRED (public domain; sources BLS and BEA),
     downloaded on 2026-11-08: ``CPIAUCSL`` (CPI, all items), ``CPILFESL``
     (CPI less food and energy), ``PCEPI`` (PCE price index) and ``PCEPILFE``
@@ -243,8 +284,8 @@ def load_us_inflation() -> xr.DataArray:
     are revised data as published at that date, not real-time vintages. The
     BLS published no CPI for October 2025, so that month of the two CPI
     series is the geometric mean of September and November 2025. The file is
-    the one numpyro_forecast ships; its ``scripts/build_us_inflation_csv.py``
-    builds it.
+    the one in the numpyro_forecast repository, whose
+    ``scripts/build_us_inflation_csv.py`` builds it.
 
     The loader turns the levels :math:`P_t` into annualized quarterly log
     rates in percent, :math:`400 \, (\log P_t - \log P_{t-1})`, so the rates
@@ -257,8 +298,7 @@ def load_us_inflation() -> xr.DataArray:
         ``DatetimeIndex`` from 1959-04-01 to 2026-07-01 and ``measure`` is
         ``["cpi", "core_cpi", "pce", "core_pce"]``.
     """
-    source = importlib.resources.files("pymc_forecast").joinpath("data", "us_inflation.csv")
-    with source.open("r", encoding="utf-8") as handle:
+    with _csv_path("us_inflation.csv").open(encoding="utf-8") as handle:
         levels = pd.read_csv(handle, index_col="quarter", parse_dates=True)
     rates = 400.0 * np.log(levels).diff().iloc[1:]
     return xr.DataArray(
