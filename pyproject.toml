@@ -64,6 +64,9 @@ notebooks = [
     "preliz",
     "seaborn",
     "graphviz",
+    "statsmodels",
+    # Python 3.11 resolves an older pymc-extras, which the package itself still supports.
+    "pymc-extras>=0.20; python_version >= '3.12'",
 ]
 
 [tool.uv]

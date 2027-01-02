@@ -164,6 +164,7 @@ all 12 levels.
 :caption: Macroeconomics
 
 trend_inflation
+unobserved_components
 ```
 
 ::::{grid} 1 2 2 2
@@ -177,6 +178,16 @@ trend_inflation
 US trend inflation from CPI, core CPI, PCE and core PCE: a common random-walk trend, a common
 transitory shock and stochastic volatility, an eight-quarter forecast, and a backtest against
 a random-walk benchmark.
+:::
+
+:::{grid-item-card} Unobserved components and the business cycle
+:img-top: thumbnails/unobserved_components.png
+:link: unobserved_components
+:link-type: doc
+
+The `statsmodels` example on Harvey and Jaeger's trend and cycle model, with the `pymc-extras`
+statespace components: NUTS posteriors next to the maximum likelihood estimates, the trend and
+the cycle of US output, and a 12-quarter forecast.
 :::
 ::::
 

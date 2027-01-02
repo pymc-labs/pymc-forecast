@@ -8,6 +8,16 @@ breaking change, made only in a minor release and called out here.
 
 ## Unreleased
 
+- New example notebook, *Unobserved components and the business cycle*: the
+  `statsmodels` example on the trend and cycle model of Harvey and Jaeger
+  (1993), written as a model function with the `pymc-extras` statespace
+  components and fit with `fit_mcmc`. The notebook samples the five models of
+  the example with NUTS, checks that the log-likelihood and the smoothed
+  components equal those of `statsmodels`, and forecasts US output 12 quarters
+  ahead. Ported from the
+  [upstream example](https://juanitorduz.github.io/numpyro_forecast/docs/examples/dynestyx_unobserved_components.html).
+  statsmodels joins the `notebooks` dependency group, which now asks for
+  `pymc-extras` 0.20 or later on Python 3.12 and later.
 - **Breaking:** `pymc_forecast.datasets` needs the new `datasets` extra,
   `pip install 'pymc-forecast[datasets]'`. The extra installs `pooch`, which
   is no longer a core dependency; without it the import raises
