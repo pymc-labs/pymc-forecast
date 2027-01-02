@@ -1,5 +1,12 @@
 """Sphinx configuration for the PyMC-Forecast documentation."""
 
+import base64
+import io
+import json
+import shutil
+
+from PIL import Image, ImageOps
+
 from pymc_forecast import __version__
 
 project = "PyMC-Forecast"
@@ -16,6 +23,7 @@ extensions = [
     "sphinx.ext.viewcode",
     "myst_nb",
     "sphinx_copybutton",
+    "sphinx_design",
 ]
 
 templates_path = ["_templates"]
@@ -66,3 +74,33 @@ html_context = {
     "github_version": "main",
     "doc_path": "docs",
 }
+
+# -- Example gallery ---------------------------------------------------------
+
+
+def write_thumbnails(app):
+    """Write one figure of each example notebook to ``examples/thumbnails``.
+
+    The first PNG figure of the cell tagged ``thumbnail`` (the tag of numpyro_forecast),
+    or else the last PNG figure of the notebook.
+    """
+    examples = app.srcdir / "examples"
+    shutil.rmtree(examples / "thumbnails", ignore_errors=True)
+    (examples / "thumbnails").mkdir()
+    for path in examples.glob("*.ipynb"):
+        cells = json.loads(path.read_text(encoding="utf-8"))["cells"]
+        tagged = [c for c in cells if "thumbnail" in c["metadata"].get("tags", [])]
+        figures = [
+            output["data"]["image/png"]
+            for cell in tagged or cells
+            for output in cell.get("outputs", [])
+            if "image/png" in output.get("data", {})
+        ]
+        if figures:
+            figure = Image.open(io.BytesIO(base64.b64decode(figures[0 if tagged else -1])))
+            thumbnail = ImageOps.pad(figure, (700, 420), color="white")
+            thumbnail.save(examples / "thumbnails" / f"{path.stem}.png")
+
+
+def setup(app):
+    app.connect("builder-inited", write_thumbnails)
