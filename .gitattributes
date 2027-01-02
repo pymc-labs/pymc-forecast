@@ -1,0 +1,2 @@
+# pymc_forecast/datasets.py pins the SHA-256 digest of these files: git must not convert line ends.
+pymc_forecast/data/*.csv -text

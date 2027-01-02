@@ -118,6 +118,9 @@ metrics calls apply, with the Kalman filter marginalizing the latent states inst
 of sampling them (see `docs/examples/scan_vs_statespace_local_level.ipynb`).
 The pymc-extras integrations (`PathfinderForecaster` / `fit_pathfinder`, `StatespaceForecaster`)
 are an optional extra: install with `pip install 'pymc-forecast[extras]'`.
+The example datasets (`pymc_forecast.datasets`) are another one,
+`pip install 'pymc-forecast[datasets]'`: the package contains no data, and a loader
+downloads its files on first use.
 
 Priors stay user-injectable on the model object: pass `pymc_extras.prior.Prior`
 objects directly to `innovations`/`predict`, or declare named

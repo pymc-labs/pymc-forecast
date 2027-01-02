@@ -17,9 +17,10 @@ rather than a 1:1 translation.
 ## Installation
 
 ```bash
-pip install pymc-forecast            # core: PyMC + ArviZ
-pip install 'pymc-forecast[extras]'  # + pymc-extras (Pathfinder, statespace)
-pip install 'pymc-forecast[jax]'     # + JAX-native ADVI backend
+pip install pymc-forecast              # core: PyMC + ArviZ
+pip install 'pymc-forecast[extras]'    # + pymc-extras (Pathfinder, statespace)
+pip install 'pymc-forecast[jax]'       # + JAX-native ADVI backend
+pip install 'pymc-forecast[datasets]'  # + example datasets, downloaded on first use
 ```
 
 ## At a glance
