@@ -1,7 +1,14 @@
+import hashlib
+import shutil
+from functools import partial
+from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
+from threading import Thread
+
 import numpy as np
 import pandas as pd
 import pytest
 
+from pymc_forecast import __version__, datasets
 from pymc_forecast.datasets import (
     load_bart_od,
     load_bart_weekly,
@@ -88,6 +95,86 @@ def test_us_inflation():
     assert np.isfinite(rates).all()
     # The first two core PCE levels in the CSV are 15.515 and 15.598.
     np.testing.assert_allclose(rates.sel(measure="core_pce")[0], 400 * np.log(15.598 / 15.515))
+
+
+class TestCsvDownload:
+    """The CSV loaders on a wheel install, which has no copy of the files."""
+
+    TAG = f"v{__version__}"
+    CHECKOUT = datasets.DATA_DIR
+    # Bytes appended to the files of a git ref.
+    PINNED, CHANGED = b"", b"\n"
+
+    @pytest.fixture
+    def publish(self, monkeypatch, tmp_path):
+        """Stand in for GitHub: serve the CSVs at the given refs, and nothing else."""
+        root = tmp_path / "github"
+        root.mkdir()
+        handler = partial(SimpleHTTPRequestHandler, directory=root)
+        server = ThreadingHTTPServer(("127.0.0.1", 0), handler)
+        Thread(target=server.serve_forever, args=(0.01,), daemon=True).start()
+        github = "https://raw.githubusercontent.com/pymc-labs/pymc-forecast"
+        local = f"http://127.0.0.1:{server.server_port}"
+        monkeypatch.setattr(datasets, "DATA_URL", datasets.DATA_URL.replace(github, local))
+        monkeypatch.setattr(datasets.pooch, "os_cache", lambda _: tmp_path / "cache")
+        monkeypatch.setenv("no_proxy", "127.0.0.1")
+
+        def publish(refs):
+            monkeypatch.setattr(datasets, "DATA_DIR", tmp_path / "not-in-the-wheel")
+            for ref, suffix in refs.items():
+                folder = root / ref / "pymc_forecast" / "data"
+                folder.mkdir(parents=True)
+                for path in self.CHECKOUT.glob("*.csv"):
+                    (folder / path.name).write_bytes(path.read_bytes() + suffix)
+            return root
+
+        yield publish
+        server.shutdown()
+        server.server_close()
+
+    def test_every_file_has_its_digest_pinned(self):
+        digests = {
+            path.name: f"sha256:{hashlib.sha256(path.read_bytes()).hexdigest()}"
+            for path in self.CHECKOUT.glob("*.csv")
+        }
+        assert digests == datasets._CSV_SHA256
+
+    @pytest.mark.parametrize(
+        "refs",
+        [
+            pytest.param({TAG: PINNED, "main": CHANGED}, id="tag"),
+            pytest.param({TAG: CHANGED, "main": PINNED}, id="changed-after-tag"),
+            pytest.param({"main": PINNED}, id="added-after-tag"),
+        ],
+    )
+    def test_downloads_the_pinned_files_once(self, publish, tmp_path, refs):
+        loaders = (load_victoria_electricity, load_us_macro, load_us_inflation)
+        expected = [load() for load in loaders]
+        github = publish(refs)
+        for load, values in zip(loaders, expected, strict=True):
+            np.testing.assert_array_equal(load(), values)
+        # A loader that reads the checkout's file, which a wheel lacks, leaves none in the cache.
+        cached = {path.name.split("-", 1)[1] for path in (tmp_path / "cache").iterdir()}
+        assert cached == set(datasets._CSV_SHA256)
+        shutil.rmtree(github)
+        for load in loaders:
+            load()
+
+    def test_two_versions_share_the_cache(self, publish, monkeypatch):
+        github = publish({self.TAG: self.PINNED, "main": self.CHANGED})
+        load_us_macro()
+        changed = (self.CHECKOUT / "us_macro.csv").read_bytes() + self.CHANGED
+        digest = f"sha256:{hashlib.sha256(changed).hexdigest()}"
+        with monkeypatch.context() as other_version:
+            other_version.setitem(datasets._CSV_SHA256, "us_macro.csv", digest)
+            load_us_macro()
+        shutil.rmtree(github)
+        load_us_macro()
+
+    def test_rejects_a_file_with_another_digest(self, publish):
+        publish({self.TAG: self.CHANGED, "main": self.CHANGED})
+        with pytest.raises(ValueError, match="does not match the known hash"):
+            load_us_macro()
 
 
 _CALENDAR_HEADER = (
